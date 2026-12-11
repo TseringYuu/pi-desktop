@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
+
+export type { DragDropEvent };
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -707,6 +709,14 @@ export const backend = {
     listen<void>("pi://desktop-extensions-changed", () => cb()),
   onPiUpgradeLog: (cb: (ev: PiUpgradeLogEvent) => void): Promise<UnlistenFn> =>
     listen<PiUpgradeLogEvent>("pi://upgrade-log", (ev) => cb(ev.payload)),
+  onDragDropEvent: async (
+    cb: (ev: DragDropEvent) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return getCurrentWebview().onDragDropEvent((ev) => cb(ev.payload));
+  },
 
   pickFolder: async (defaultPath?: string): Promise<string | null> => {
     const selected = await openDialog({

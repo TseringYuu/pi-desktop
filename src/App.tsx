@@ -7,6 +7,7 @@ import { Composer } from "./components/Composer";
 import { ExtensionUIDialog } from "./components/ExtensionUIDialog";
 import { BootSplash } from "./components/BootSplash";
 import { ContextMenuHost } from "./components/ui/ContextMenu";
+import { FileDropOverlay } from "./components/FileDropOverlay";
 import { basename } from "./lib/relative-time";
 import { matchesPiAction } from "./lib/keybindings";
 import { translate, useI18n } from "./i18n";
@@ -570,6 +571,9 @@ export const App: React.FC = () => {
 
       {/* Global Link & File Right-Click Context Menu */}
       <ContextMenuHost />
+
+      {/* Global Native OS & HTML5 File Drag-and-Drop Overlay */}
+      <FileDropOverlay />
 
       {/* Global SDK Floating Overlay Layer (rendered below core modals so recovery UI is never obscured) */}
       <Slot

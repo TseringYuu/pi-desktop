@@ -74,7 +74,6 @@ export const Composer: React.FC = () => {
   const [overflowsMaxLines, setOverflowsMaxLines] = useState(false);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [draftBeforeHistory, setDraftBeforeHistory] = useState<string>("");
-  const [isDragging, setIsDragging] = useState(false);
 
   // Merge prompts sent during this launch with past user messages in the active session
   // (newest first, deduplicated) so ArrowUp history recall works immediately on reopened sessions too.
@@ -103,6 +102,26 @@ export const Composer: React.FC = () => {
     setHistoryIdx(-1);
     setDraftBeforeHistory("");
   }, [sessionState?.sessionId]);
+
+  // Allow global shortcuts & FileDropOverlay to focus the composer at a specific cursor offset
+  useEffect(() => {
+    const onFocusComposer = (e: Event) => {
+      const detail = (e as CustomEvent<{ cursor?: number }>).detail;
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        const pos =
+          typeof detail?.cursor === "number"
+            ? Math.max(0, Math.min(el.value.length, detail.cursor))
+            : el.value.length;
+        el.setSelectionRange(pos, pos);
+      });
+    };
+    window.addEventListener("pi-desktop:focus-composer", onFocusComposer);
+    return () =>
+      window.removeEventListener("pi-desktop:focus-composer", onFocusComposer);
+  }, []);
 
   // Autocomplete state for `/` commands and `@file` mentions
   const [slashIndex, setSlashIndex] = useState(0);
@@ -305,14 +324,6 @@ export const Composer: React.FC = () => {
     }
   };
 
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setIsDragging(false);
-    if (e.dataTransfer?.files?.length) {
-      readBrowserImageFiles(e.dataTransfer.files);
-    }
-  };
-
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Never hijack Enter/Escape/Arrow keys while an IME (e.g. Chinese Pinyin) is composing
     // or right after macOS WKWebView dispatches compositionend before the confirming Enter.
@@ -505,12 +516,6 @@ export const Composer: React.FC = () => {
     <div
       data-pi-region="composer"
       className="w-full max-w-[780px] mx-auto px-5 pb-4 pt-2"
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDragging(true);
-      }}
-      onDragLeave={() => setIsDragging(false)}
-      onDrop={handleDrop}
     >
       <Slot name="composer.above" props={composerSlotProps} />
       {/* Extension widgets placed above editor (Pi RPC Extension UI parity) */}
@@ -590,9 +595,7 @@ export const Composer: React.FC = () => {
         data-pi-part="composer-card"
         className="pi-part-composer-card relative rounded-2xl transition-colors"
         style={
-          isDragging
-            ? { border: "1px dashed var(--border-strong)" }
-            : isShellMode
+          isShellMode
             ? { border: "1px solid rgba(217, 165, 87, 0.32)" }
             : undefined
         }
