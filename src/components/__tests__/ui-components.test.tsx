@@ -8,6 +8,9 @@ import { BoundedScrollBox } from "../ui/BoundedScrollBox";
 import { ModalShell } from "../Modals/ModalShell";
 import { ContextMenuHost, openContextMenu } from "../ui/ContextMenu";
 import { AppErrorBoundary } from "../AppErrorBoundary";
+import { FileDropOverlay } from "../FileDropOverlay";
+import { backend, type DragDropEvent } from "../../lib/tauri";
+import { usePiStore } from "../../store/usePiStore";
 
 afterEach(() => {
   cleanup();
@@ -171,5 +174,73 @@ describe("Core UI & Accessibility components", () => {
     expect(screen.getByText("Recovered cleanly")).toBeInTheDocument();
 
     consoleSpy.mockRestore();
+  });
+
+  it("shows FileDropOverlay on native OS drag enter, clears on leave, and inserts dropped files into composer", async () => {
+    let listener: ((ev: DragDropEvent) => void) | null = null;
+    const dragSpy = vi
+      .spyOn(backend, "onDragDropEvent")
+      .mockImplementation(async (cb) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      });
+    const readImgSpy = vi
+      .spyOn(backend, "readImageFile")
+      .mockResolvedValue({
+        name: "mockup.png",
+        mimeType: "image/png",
+        data: "iVBORw0KGgo=",
+      });
+
+    usePiStore.setState({
+      cwd: "/work/demo",
+      composerText: "Please check",
+      composerAttachments: [],
+      toasts: [],
+    });
+
+    render(<FileDropOverlay />);
+    expect(screen.queryByTestId("file-drop-overlay")).not.toBeInTheDocument();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listener).not.toBeNull();
+
+    act(() => {
+      listener?.({
+        type: "enter",
+        paths: ["/work/demo/src/App.tsx", "/tmp/mockup.png"],
+        position: { x: 100, y: 100 } as never,
+      });
+    });
+
+    expect(screen.getByTestId("file-drop-overlay")).toBeInTheDocument();
+    expect(screen.getByText("App.tsx")).toBeInTheDocument();
+    expect(screen.getByText("mockup.png")).toBeInTheDocument();
+
+    act(() => {
+      listener?.({ type: "leave" });
+    });
+    expect(screen.queryByTestId("file-drop-overlay")).not.toBeInTheDocument();
+
+    await act(async () => {
+      listener?.({
+        type: "drop",
+        paths: ["/work/demo/src/App.tsx", "/tmp/mockup.png"],
+        position: { x: 100, y: 100 } as never,
+      });
+      await Promise.resolve();
+    });
+
+    const state = usePiStore.getState();
+    expect(state.composerText).toBe("Please check @src/App.tsx ");
+    expect(state.composerAttachments).toHaveLength(1);
+    expect(state.composerAttachments[0].name).toBe("mockup.png");
+
+    readImgSpy.mockRestore();
+    dragSpy.mockRestore();
   });
 });

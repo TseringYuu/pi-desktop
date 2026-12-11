@@ -47,6 +47,12 @@ import {
 import { filterVisibleWorkspaces } from "../../store/usePiStore";
 import { renderMarkdown } from "../markdown";
 import { formatShortcut, getModKeySymbol, isMacPlatform } from "../platform";
+import {
+  formatPiFileMention,
+  insertMentionsIntoComposerText,
+  isSupportedImagePath,
+  summarizeDroppedPaths,
+} from "../file-drop";
 
 describe("UI helpers, i18n & session organization", () => {
   it("formats relative times accurately", () => {
@@ -945,5 +951,68 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     expect(
       formatRelativeToWorkspace("/other/file.txt", "/work/repo")
     ).toBeNull();
+  });
+
+  it("classifies, quotes, and inserts dragged-and-dropped file paths matching Pi CLI syntax", () => {
+    expect(isSupportedImagePath("/tmp/shot.PNG")).toBe(true);
+    expect(isSupportedImagePath("/tmp/photo.webp")).toBe(true);
+    expect(isSupportedImagePath("/tmp/icon.svg")).toBe(false);
+    expect(isSupportedImagePath("/tmp/.png")).toBe(false);
+
+    // Workspace-relative file & directory formatting
+    expect(
+      formatPiFileMention("/work/repo/src/App.tsx", { cwd: "/work/repo" })
+    ).toBe("@src/App.tsx");
+    expect(
+      formatPiFileMention("/work/repo/docs", { cwd: "/work/repo", isDir: true })
+    ).toBe("@docs/");
+
+    // External paths & paths with whitespace / CJK punctuation are quoted like Pi CLI
+    expect(
+      formatPiFileMention("/tmp/My Reports/design spec.pdf", {
+        cwd: "/work/repo",
+      })
+    ).toBe('@"/tmp/My Reports/design spec.pdf"');
+    expect(
+      formatPiFileMention("/work/repo/docs/设计 文档.md", { cwd: "/work/repo" })
+    ).toBe('@"docs/设计 文档.md"');
+
+    // Clean insertion into empty, trailing, and mid-cursor composer text
+    expect(insertMentionsIntoComposerText("", ["@src/App.tsx"])).toEqual({
+      text: "@src/App.tsx ",
+      cursor: 13,
+    });
+    expect(
+      insertMentionsIntoComposerText("Review", ["@a.ts", "@b.ts"])
+    ).toEqual({
+      text: "Review @a.ts @b.ts ",
+      cursor: 19,
+    });
+    expect(
+      insertMentionsIntoComposerText("Check this now", ["@a.ts"], {
+        start: 6,
+        end: 10,
+      })
+    ).toEqual({
+      text: "Check @a.ts now",
+      cursor: 11,
+    });
+
+    // Summary preview truncates gracefully at maxPreview
+    const summary = summarizeDroppedPaths([
+      "/tmp/a.png",
+      "/tmp/b.ts",
+      "/tmp/a.png",
+      "/tmp/c.md",
+      "/tmp/d.json",
+      "/tmp/e.rs",
+    ]);
+    expect(summary).toEqual({
+      total: 5,
+      imageCount: 1,
+      fileCount: 4,
+      previewNames: ["a.png", "b.ts", "c.md", "d.json"],
+      overflowCount: 1,
+    });
   });
 });

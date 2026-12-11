@@ -762,6 +762,17 @@ export const zhCN = {
   "desktopUpdate.downloadBtn": "前往下载 v{version}",
   "desktopUpdate.upToDateToast": "pi desktop v{version} 已是最新版本",
   "desktopUpdate.updateToast": "发现 pi desktop 新版本 v{version}",
+
+  // Drag-and-drop file attachment
+  "drop.title": "松开以添加到对话",
+  "drop.subtitle": "图片将作为附件，其余文件与目录将以 @path 插入输入框",
+  "drop.moreCount": "+{count} 项",
+  "drop.attachedSummary": "已添加 {images} 张图片与 {files} 个文件引用",
+  "drop.imagesAttached": "已添加 {count} 张图片附件",
+  "drop.filesInserted": "已插入 {count} 个文件引用",
+  "drop.folderInserted": "已插入目录引用 {name}",
+  "drop.switchWorkspaceAction": "切换为此工作区",
+  "drop.readFailed": "无法读取 {name}：{error}",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

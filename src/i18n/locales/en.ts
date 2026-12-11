@@ -764,4 +764,15 @@ export const en: Record<MessageKey, string> = {
   "desktopUpdate.downloadBtn": "Download v{version}",
   "desktopUpdate.upToDateToast": "pi desktop v{version} is up to date",
   "desktopUpdate.updateToast": "pi desktop v{version} is available",
+
+  // Drag-and-drop file attachment
+  "drop.title": "Drop files to attach",
+  "drop.subtitle": "Images attach as thumbnails; files and folders insert as @path",
+  "drop.moreCount": "+{count} more",
+  "drop.attachedSummary": "Added {images} image(s) and {files} file reference(s)",
+  "drop.imagesAttached": "Attached {count} image(s)",
+  "drop.filesInserted": "Inserted {count} file reference(s)",
+  "drop.folderInserted": "Inserted folder reference {name}",
+  "drop.switchWorkspaceAction": "Switch Workspace",
+  "drop.readFailed": "Could not read {name}: {error}",
 };
