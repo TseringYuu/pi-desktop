@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   Layers,
+  Paperclip,
   Plus,
   Shield,
   ShieldAlert,
@@ -25,6 +26,7 @@ import { BoundedScrollBox } from "./ui/BoundedScrollBox";
 
 interface PlusMenuProps {
   onAttachImage: () => void;
+  onAttachFile: () => void;
   onTriggerFileMention: () => void;
   onTriggerSlash: () => void;
   onInsertShellPrefix: (exclude: boolean) => void;
@@ -38,6 +40,7 @@ interface PlusMenuProps {
  */
 export const PlusMenu: React.FC<PlusMenuProps> = ({
   onAttachImage,
+  onAttachFile,
   onTriggerFileMention,
   onTriggerSlash,
   onInsertShellPrefix,
@@ -319,6 +322,15 @@ export const PlusMenu: React.FC<PlusMenuProps> = ({
             onClick={() => {
               setOpen(false);
               onAttachImage();
+            }}
+          />
+          <MenuRow
+            icon={<Paperclip size={13.5} />}
+            label={t("plus.attachFile")}
+            hint={t("plus.attachFileHint")}
+            onClick={() => {
+              setOpen(false);
+              onAttachFile();
             }}
           />
           <MenuRow

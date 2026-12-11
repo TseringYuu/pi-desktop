@@ -1,4 +1,4 @@
-import { Marked } from "marked";
+import { Marked, type TokenizerAndRendererExtension } from "marked";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -24,6 +24,10 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { parseMarkdownFileHref } from "./context-targets";
+import {
+  MENTION_BOUNDARY_BEFORE_RE,
+  matchFileMentionAtStart,
+} from "./file-mentions";
 
 const LANGS: Record<string, Parameters<typeof hljs.registerLanguage>[1]> = {
   bash,
@@ -82,9 +86,71 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
-function createMarkedInstance(breaks: boolean): Marked {
+const INLINE_FILE_ICON_SVG =
+  '<svg class="pi-inline-file-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
+
+const INLINE_FOLDER_ICON_SVG =
+  '<svg class="pi-inline-file-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
+
+interface PiFileMentionToken {
+  type: "piFileMention";
+  raw: string;
+  path: string;
+  name: string;
+  parentDir: string | null;
+  isDir: boolean;
+}
+
+const piFileMentionExtension: TokenizerAndRendererExtension = {
+  name: "piFileMention",
+  level: "inline",
+  start(src: string) {
+    let idx = src.indexOf("@");
+    while (idx !== -1) {
+      if (idx === 0 || MENTION_BOUNDARY_BEFORE_RE.test(src[idx - 1])) {
+        if (matchFileMentionAtStart(src.slice(idx))) {
+          return idx;
+        }
+      }
+      idx = src.indexOf("@", idx + 1);
+    }
+    return -1;
+  },
+  tokenizer(src: string, tokens) {
+    if (!src.startsWith("@")) return undefined;
+    // Guard against mid-word `@` (e.g. `user@example.ts`) when Marked sliced right before `@`
+    const prev = tokens[tokens.length - 1];
+    if (prev && prev.type === "text" && prev.raw.length > 0) {
+      const lastChar = prev.raw[prev.raw.length - 1];
+      if (!MENTION_BOUNDARY_BEFORE_RE.test(lastChar)) {
+        return undefined;
+      }
+    }
+    const matched = matchFileMentionAtStart(src);
+    if (!matched) return undefined;
+    const token: PiFileMentionToken = {
+      type: "piFileMention",
+      raw: matched.raw,
+      path: matched.path,
+      name: matched.name,
+      parentDir: matched.parentDir,
+      isDir: matched.isDir,
+    };
+    return token;
+  },
+  renderer(token) {
+    const t = token as unknown as PiFileMentionToken;
+    const safePath = escapeHtml(t.path);
+    const safeName = escapeHtml(t.name);
+    const icon = t.isDir ? INLINE_FOLDER_ICON_SVG : INLINE_FILE_ICON_SVG;
+    const dirAttr = t.isDir ? ' data-file-dir="true"' : "";
+    return `<a href="#" class="pi-inline-file-block" data-file-link="${safePath}" data-context-file="${safePath}"${dirAttr} title="${safePath}">${icon}<span class="pi-inline-file-name">${safeName}</span></a>`;
+  },
+};
+
+function createMarkedInstance(breaks: boolean, fileChips: boolean): Marked {
   const renderer = new Marked().defaults.renderer ?? undefined;
-  return new Marked({
+  const instance = new Marked({
     gfm: true,
     breaks,
     renderer: {
@@ -145,10 +211,16 @@ function createMarkedInstance(breaks: boolean): Marked {
       },
     },
   });
+  if (fileChips) {
+    instance.use({ extensions: [piFileMentionExtension] });
+  }
+  return instance;
 }
 
-const markedStandard = createMarkedInstance(false);
-const markedWithBreaks = createMarkedInstance(true);
+const markedStandard = createMarkedInstance(false, false);
+const markedWithBreaks = createMarkedInstance(true, false);
+const markedStandardFileChips = createMarkedInstance(false, true);
+const markedWithBreaksFileChips = createMarkedInstance(true, true);
 
 // Bounded LRU cache so virtualized scrolling & fast minimap scrubbing never re-run
 // synchronous marked + highlight.js parses on previously rendered messages.
@@ -157,11 +229,12 @@ const markdownCache = new Map<string, string>();
 
 export function renderMarkdown(
   source: string,
-  options?: { breaks?: boolean }
+  options?: { breaks?: boolean; fileChips?: boolean }
 ): string {
   if (!source) return "";
   const breaks = Boolean(options?.breaks);
-  const cacheKey = `${breaks ? "b:" : "n:"}${source}`;
+  const fileChips = Boolean(options?.fileChips);
+  const cacheKey = `${breaks ? "b" : "n"}${fileChips ? "f" : ""}:${source}`;
   const cached = markdownCache.get(cacheKey);
   if (cached !== undefined) {
     // Refresh recency (LRU)
@@ -170,7 +243,13 @@ export function renderMarkdown(
     return cached;
   }
 
-  const instance = breaks ? markedWithBreaks : markedStandard;
+  const instance = fileChips
+    ? breaks
+      ? markedWithBreaksFileChips
+      : markedStandardFileChips
+    : breaks
+    ? markedWithBreaks
+    : markedStandard;
   const html = instance.parse(source, { async: false }) as string;
 
   if (markdownCache.size >= MARKDOWN_CACHE_LIMIT) {

@@ -1,9 +1,14 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Copy } from "lucide-react";
 import type { ImageContent, UserMessage } from "../../protocol/pi-rpc";
 import { backend } from "../../lib/tauri";
+import { splitLeadingFileMentions } from "../../lib/file-mentions";
 import { useI18n } from "../../i18n";
 import { Slot } from "../../sdk";
+import {
+  FileAttachmentBlock,
+  ImageAttachmentBlock,
+} from "../ui/AttachmentBlocks";
 import { BoundedScrollBox } from "../ui/BoundedScrollBox";
 import { MarkdownBody } from "./MarkdownBody";
 
@@ -31,20 +36,24 @@ export const UserMessageView: React.FC<{ userMsg: UserMessage }> = React.memo(
       }
     }
     const joined = texts.join("\n").trim();
+    const { leadingFiles, bodyText } = useMemo(
+      () => splitLeadingFileMentions(joined),
+      [joined]
+    );
 
     useEffect(() => {
       const el = contentRef.current;
-      if (!el || !joined) {
+      if (!el || !bodyText) {
         setIsCollapsible(false);
         setNaturalHeight(0);
         return;
       }
       // Short single-line plain messages cannot exceed 7 lines — skip ResizeObserver overhead
       const couldOverflow =
-        joined.length > 140 ||
-        joined.includes("\n") ||
-        joined.includes("```") ||
-        /^#{1,4}\s/m.test(joined);
+        bodyText.length > 140 ||
+        bodyText.includes("\n") ||
+        bodyText.includes("```") ||
+        /^#{1,4}\s/m.test(bodyText);
       if (!couldOverflow) {
         setIsCollapsible(false);
         setNaturalHeight(0);
@@ -62,7 +71,7 @@ export const UserMessageView: React.FC<{ userMsg: UserMessage }> = React.memo(
       const ro = new ResizeObserver(measure);
       ro.observe(el);
       return () => ro.disconnect();
-    }, [joined]);
+    }, [bodyText]);
 
     const handleCopy = async () => {
       if (!joined) return;
@@ -88,19 +97,41 @@ export const UserMessageView: React.FC<{ userMsg: UserMessage }> = React.memo(
           data-pi-part="user-bubble"
           className="pi-part-user-bubble max-w-[82%] min-w-0 rounded-2xl px-4 py-2.5 text-[14.5px] leading-[1.6]"
         >
-          {images.length > 0 && (
-            <div className="flex flex-wrap gap-2 mb-2">
-              {images.map((img, i) => (
-                <img
-                  key={i}
-                  src={`data:${img.mimeType};base64,${img.data}`}
-                  alt="Attachment"
-                  className="max-h-[200px] rounded-lg object-contain"
-                />
-              ))}
+          {(images.length > 0 || leadingFiles.length > 0) && (
+            <div
+              className={`flex flex-col gap-2 ${bodyText ? "mb-2.5" : ""}`}
+              data-user-attachments="true"
+            >
+              {images.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {images.map((img, i) => (
+                    <ImageAttachmentBlock
+                      key={`img-${i}`}
+                      src={`data:${img.mimeType};base64,${img.data}`}
+                      name={`image-${i + 1}`}
+                      mimeType={img.mimeType}
+                      variant="message"
+                    />
+                  ))}
+                </div>
+              )}
+              {leadingFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {leadingFiles.map((file, i) => (
+                    <FileAttachmentBlock
+                      key={`${file.path}-${i}`}
+                      path={file.path}
+                      name={file.name}
+                      parentDir={file.parentDir}
+                      isDir={file.isDir}
+                      variant="message"
+                    />
+                  ))}
+                </div>
+              )}
             </div>
           )}
-          {joined && (
+          {bodyText && (
             <div className="relative min-w-0">
               <BoundedScrollBox
                 maxHeight={activeMaxHeight}
@@ -116,9 +147,10 @@ export const UserMessageView: React.FC<{ userMsg: UserMessage }> = React.memo(
               >
                 <div ref={contentRef} className="min-w-0">
                   <MarkdownBody
-                    text={joined}
+                    text={bodyText}
                     className="pi-markdown pi-markdown-user"
                     breaks
+                    fileChips
                   />
                 </div>
               </BoundedScrollBox>

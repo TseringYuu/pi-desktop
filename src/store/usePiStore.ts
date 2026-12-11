@@ -41,6 +41,13 @@ import { translate, type MessageKey } from "../i18n/core";
 import { tryRunDesktopSlashCommand } from "../sdk/command-bridge";
 import { resolveModelFromQuery } from "../lib/model-search";
 import { compareSemver } from "../lib/semver";
+import { formatPiFileMention } from "../lib/file-drop";
+import {
+  emptyComposerHistory,
+  pushComposerUndo,
+  stepComposerRedo,
+  stepComposerUndo,
+} from "../lib/composer-history";
 import {
   applyDocumentLang,
   applyDocumentTheme,
@@ -76,9 +83,11 @@ export type {
   ActiveModal,
   BackgroundSessionRuntime,
   ComposerAttachment,
+  ComposerFileAttachment,
   ExtensionsTab,
   ExtensionWidget,
   PiDesktopStore,
+  SetComposerTextOptions,
   TaggedExtensionUIRequest,
   ToastAction,
   ToastNotice,
@@ -245,6 +254,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       extensionWidgets: s.extensionWidgets,
       composerText: s.composerText,
       composerAttachments: s.composerAttachments,
+      composerFiles: s.composerFiles,
     };
 
     set((cur) => ({
@@ -264,6 +274,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       extensionWidgets: {},
       composerText: "",
       composerAttachments: [],
+      composerFiles: [],
+      composerHistory: emptyComposerHistory(),
       forkCandidates: [],
       treeData: null,
       backgroundSessions: {
@@ -378,7 +390,22 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         case "set_editor_text":
           set((s) => {
             if (s.activeRuntimeId === runtimeId) {
-              return { composerText: req.text };
+              const nextHistory = pushComposerUndo(
+                s.composerHistory,
+                {
+                  text: s.composerText,
+                  attachments: s.composerAttachments,
+                  files: s.composerFiles,
+                  cursor: s.composerText.length,
+                },
+                {
+                  text: req.text,
+                  attachments: s.composerAttachments,
+                  files: s.composerFiles,
+                },
+                { coalesce: false }
+              );
+              return { composerText: req.text, composerHistory: nextHistory };
             }
             const bg = s.backgroundSessions[runtimeId];
             if (!bg) return {};
@@ -606,6 +633,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     composerText: "",
     composerAttachments: [],
+    composerFiles: [],
+    composerHistory: emptyComposerHistory(),
     promptHistory: [],
 
     extensionDialogs: [],
@@ -1146,6 +1175,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
               extensionWidgets: latestBg.extensionWidgets,
               composerText: latestBg.composerText,
               composerAttachments: latestBg.composerAttachments,
+              composerFiles: latestBg.composerFiles ?? [],
+              composerHistory: emptyComposerHistory(),
               forkCandidates: [],
               treeData: null,
               backgroundSessions: nextBg,
@@ -1431,56 +1462,298 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       }
     },
 
-    setComposerText: (text) => set({ composerText: text }),
+    setComposerText: (text, options) =>
+      set((s) => {
+        if (text === s.composerText) return {};
+        if (options?.recordHistory === false) {
+          return { composerText: text };
+        }
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: options?.prevCursor ?? s.composerText.length,
+          },
+          {
+            text,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+          },
+          { coalesce: options?.coalesce }
+        );
+        return {
+          composerText: text,
+          composerHistory: nextHistory,
+        };
+      }),
 
     addComposerAttachments: (items) =>
-      set((s) => ({ composerAttachments: [...s.composerAttachments, ...items] })),
+      set((s) => {
+        if (items.length === 0) return {};
+        const existingPaths = new Set(
+          s.composerAttachments
+            .map((a) => a.path)
+            .filter((p): p is string => Boolean(p))
+        );
+        const toAdd = items.filter((item) => {
+          if (!item.path) return true;
+          if (existingPaths.has(item.path)) return false;
+          existingPaths.add(item.path);
+          return true;
+        });
+        if (toAdd.length === 0) return {};
+        const nextAttachments = [...s.composerAttachments, ...toAdd];
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: s.composerText.length,
+          },
+          {
+            text: s.composerText,
+            attachments: nextAttachments,
+            files: s.composerFiles,
+          },
+          { coalesce: false }
+        );
+        return {
+          composerAttachments: nextAttachments,
+          composerHistory: nextHistory,
+        };
+      }),
 
     removeComposerAttachment: (id) =>
-      set((s) => ({
-        composerAttachments: s.composerAttachments.filter((a) => a.id !== id),
-      })),
+      set((s) => {
+        const nextAttachments = s.composerAttachments.filter((a) => a.id !== id);
+        if (nextAttachments.length === s.composerAttachments.length) return {};
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: s.composerText.length,
+          },
+          {
+            text: s.composerText,
+            attachments: nextAttachments,
+            files: s.composerFiles,
+          },
+          { coalesce: false }
+        );
+        return {
+          composerAttachments: nextAttachments,
+          composerHistory: nextHistory,
+        };
+      }),
+
+    addComposerFiles: (items) =>
+      set((s) => {
+        if (items.length === 0) return {};
+        const seen = new Set(s.composerFiles.map((f) => f.path));
+        const toAdd = items.filter((f) => {
+          if (seen.has(f.path)) return false;
+          seen.add(f.path);
+          return true;
+        });
+        if (toAdd.length === 0) return {};
+        const nextFiles = [...s.composerFiles, ...toAdd];
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: s.composerText.length,
+          },
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: nextFiles,
+          },
+          { coalesce: false }
+        );
+        return {
+          composerFiles: nextFiles,
+          composerHistory: nextHistory,
+        };
+      }),
+
+    removeComposerFile: (id) =>
+      set((s) => {
+        const nextFiles = s.composerFiles.filter((f) => f.id !== id);
+        if (nextFiles.length === s.composerFiles.length) return {};
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: s.composerText.length,
+          },
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: nextFiles,
+          },
+          { coalesce: false }
+        );
+        return {
+          composerFiles: nextFiles,
+          composerHistory: nextHistory,
+        };
+      }),
+
+    removeLastComposerBlock: () => {
+      const s = get();
+      if (s.composerFiles.length > 0) {
+        const nextFiles = s.composerFiles.slice(0, -1);
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: 0,
+          },
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: nextFiles,
+          },
+          { coalesce: false }
+        );
+        set({ composerFiles: nextFiles, composerHistory: nextHistory });
+        return true;
+      }
+      if (s.composerAttachments.length > 0) {
+        const nextAttachments = s.composerAttachments.slice(0, -1);
+        const nextHistory = pushComposerUndo(
+          s.composerHistory,
+          {
+            text: s.composerText,
+            attachments: s.composerAttachments,
+            files: s.composerFiles,
+            cursor: 0,
+          },
+          {
+            text: s.composerText,
+            attachments: nextAttachments,
+            files: s.composerFiles,
+          },
+          { coalesce: false }
+        );
+        set({ composerAttachments: nextAttachments, composerHistory: nextHistory });
+        return true;
+      }
+      return false;
+    },
+
+    undoComposer: (currentCursor) => {
+      const s = get();
+      const { history, restored } = stepComposerUndo(s.composerHistory, {
+        text: s.composerText,
+        attachments: s.composerAttachments,
+        files: s.composerFiles,
+        cursor: currentCursor ?? s.composerText.length,
+      });
+      if (!restored) return null;
+      set({
+        composerText: restored.text,
+        composerAttachments: restored.attachments,
+        composerFiles: restored.files,
+        composerHistory: history,
+      });
+      return Math.min(restored.cursor, restored.text.length);
+    },
+
+    redoComposer: (currentCursor) => {
+      const s = get();
+      const { history, restored } = stepComposerRedo(s.composerHistory, {
+        text: s.composerText,
+        attachments: s.composerAttachments,
+        files: s.composerFiles,
+        cursor: currentCursor ?? s.composerText.length,
+      });
+      if (!restored) return null;
+      set({
+        composerText: restored.text,
+        composerAttachments: restored.attachments,
+        composerFiles: restored.files,
+        composerHistory: history,
+      });
+      return Math.min(restored.cursor, restored.text.length);
+    },
+
+    clearComposerUndoHistory: () =>
+      set({ composerHistory: emptyComposerHistory() }),
 
     submitInput: async (overrideText?: string, mode: "default" | "followUp" = "default") => {
       const state = get();
+      const isDirectOverride = overrideText !== undefined;
       const raw = overrideText ?? state.composerText;
       const text = raw.trim();
-      const attachments = state.composerAttachments;
+      const attachments = isDirectOverride ? [] : state.composerAttachments;
+      const files = isDirectOverride ? [] : state.composerFiles;
 
-      if (!text && attachments.length === 0) return;
+      if (!text && attachments.length === 0 && files.length === 0) return;
+
+      const fileLine =
+        files.length > 0
+          ? files
+              .map((f) => formatPiFileMention(f.displayPath, { isDir: f.isDir }))
+              .join(" ")
+          : "";
+      const composedMessage = fileLine
+        ? text
+          ? `${fileLine}\n\n${text}`
+          : fileLine
+        : text;
 
       // Record prompt history
-      if (text) {
+      if (composedMessage) {
         set((s) => ({
           promptHistory: [
-            text,
-            ...s.promptHistory.filter((h) => h !== text).slice(0, 99),
+            composedMessage,
+            ...s.promptHistory.filter((h) => h !== composedMessage).slice(0, 99),
           ],
         }));
       }
 
       // 1. Direct bash execution (!cmd / !!cmd) matching Pi CLI
-      if (text.startsWith("!")) {
+      if (text.startsWith("!") && files.length === 0) {
         const excludeFromContext = text.startsWith("!!");
         const command = (excludeFromContext ? text.slice(2) : text.slice(1)).trim();
         if (command) {
           set((s) => ({
-        composerText: "",
-        composerAttachments: [],
-        scrollToBottomNonce: s.scrollToBottomNonce + 1,
-      }));
+            composerText: "",
+            composerAttachments: [],
+            composerFiles: [],
+            composerHistory: emptyComposerHistory(),
+            scrollToBottomNonce: s.scrollToBottomNonce + 1,
+          }));
           await get().runBash(command, excludeFromContext);
           return;
         }
       }
 
       // 2. Built-in Pi CLI Slash Commands (exact 24-command parity)
-      if (text.startsWith("/") && mode === "default") {
+      if (text.startsWith("/") && files.length === 0 && mode === "default") {
         const spaceIdx = text.indexOf(" ");
         const cmdName = (spaceIdx === -1 ? text.slice(1) : text.slice(1, spaceIdx)).toLowerCase();
         const arg = spaceIdx === -1 ? "" : text.slice(spaceIdx + 1).trim();
 
-        const clearComposer = () => set({ composerText: "", composerAttachments: [] });
+        const clearComposer = () =>
+          set({
+            composerText: "",
+            composerAttachments: [],
+            composerFiles: [],
+            composerHistory: emptyComposerHistory(),
+          });
 
         switch (cmdName) {
           case "settings":
@@ -1675,11 +1948,17 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             }))
           : undefined;
 
-      set((s) => ({
-        composerText: "",
-        composerAttachments: [],
-        scrollToBottomNonce: s.scrollToBottomNonce + 1,
-      }));
+      set((s) =>
+        isDirectOverride
+          ? { scrollToBottomNonce: s.scrollToBottomNonce + 1 }
+          : {
+              composerText: "",
+              composerAttachments: [],
+              composerFiles: [],
+              composerHistory: emptyComposerHistory(),
+              scrollToBottomNonce: s.scrollToBottomNonce + 1,
+            }
+      );
 
       const rid = get().activeRuntimeId;
       try {
@@ -1688,7 +1967,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           await get().sendRpc(
             {
               type: "follow_up",
-              message: text,
+              message: composedMessage,
               images,
             },
             45000,
@@ -1698,7 +1977,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           await get().sendRpc(
             {
               type: "prompt",
-              message: text,
+              message: composedMessage,
               images,
               streamingBehavior: "steer",
             },
@@ -1709,7 +1988,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           const res = await get().sendRpc<{ disposition: string }>(
             {
               type: "prompt",
-              message: text,
+              message: composedMessage,
               images,
             },
             45000,
@@ -1721,8 +2000,12 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
       } catch (err) {
         // Restore editor on preflight error only if still on the same runtime
-        if (get().activeRuntimeId === rid) {
-          set({ composerText: raw, composerAttachments: attachments });
+        if (!isDirectOverride && get().activeRuntimeId === rid) {
+          set({
+            composerText: raw,
+            composerAttachments: attachments,
+            composerFiles: files,
+          });
         }
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
@@ -1851,7 +2134,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           });
           const restored = [...(cleared?.steering ?? []), ...(cleared?.followUp ?? [])].join("\n");
           if (restored && !get().composerText.trim()) {
-            set({ composerText: restored });
+            get().setComposerText(restored, { coalesce: false });
           }
           await sendRpc({ type: "abort" });
         }
@@ -1869,7 +2152,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         if (items.length > 0) {
           const existing = get().composerText;
           const combined = existing ? `${existing}\n${items.join("\n")}` : items.join("\n");
-          set({ composerText: combined, steeringQueue: [], followUpQueue: [] });
+          get().setComposerText(combined, { coalesce: false });
+          set({ steeringQueue: [], followUpQueue: [] });
         }
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -2047,7 +2331,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
         set({ activeModal: null });
         if (res?.text) {
-          set({ composerText: res.text });
+          get().setComposerText(res.text, { coalesce: false });
         }
         await get().syncSessionFromRpc();
         await get().refreshSessions();

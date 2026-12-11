@@ -709,6 +709,10 @@ export const backend = {
     listen<void>("pi://desktop-extensions-changed", () => cb()),
   onPiUpgradeLog: (cb: (ev: PiUpgradeLogEvent) => void): Promise<UnlistenFn> =>
     listen<PiUpgradeLogEvent>("pi://upgrade-log", (ev) => cb(ev.payload)),
+  onEditUndo: (cb: () => void): Promise<UnlistenFn> =>
+    listen<void>("pi://edit-undo", () => cb()),
+  onEditRedo: (cb: () => void): Promise<UnlistenFn> =>
+    listen<void>("pi://edit-redo", () => cb()),
   onDragDropEvent: async (
     cb: (ev: DragDropEvent) => void
   ): Promise<UnlistenFn> => {
@@ -735,6 +739,15 @@ export const backend = {
         { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif"] },
       ],
       title: "Attach Images",
+    });
+    if (!selected) return [];
+    return Array.isArray(selected) ? selected : [selected];
+  },
+
+  pickFiles: async (): Promise<string[]> => {
+    const selected = await openDialog({
+      multiple: true,
+      title: "Attach Files",
     });
     if (!selected) return [];
     return Array.isArray(selected) ? selected : [selected];
