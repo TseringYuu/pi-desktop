@@ -113,6 +113,7 @@ export const zhCN = {
   "msg.toolGroupErrors": "{count} 项失败",
   "msg.expandPrompt": "展开全部",
   "msg.collapsePrompt": "收起",
+  "msg.previewImage": "预览图片",
 
   // Relative time
   "time.justNow": "刚刚",
@@ -136,6 +137,8 @@ export const zhCN = {
   "composer.send": "发送 (Enter)",
   "composer.steerTip": "发送转向指令 (Enter) · 追加后续 (⌥Enter)",
   "composer.openMenu": "工作区、附件与操作",
+  "composer.removeAttachment": "移除附件",
+  "composer.folderBadge": "文件夹",
 
   // Slash command categories & built-in descriptions
   "cmd.cat.model": "模型",
@@ -185,6 +188,8 @@ export const zhCN = {
   "plus.trustAsk": "待确认",
   "plus.attachImage": "添加图片",
   "plus.attachImageHint": "粘贴 / 拖拽",
+  "plus.attachFile": "添加文件",
+  "plus.attachFileHint": "拖拽 / 选择",
   "plus.mentionFile": "引用工作区文件",
   "plus.slashCommands": "命令面板",
   "plus.runShellIncluded": "运行 Shell（纳入上下文）",

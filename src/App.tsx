@@ -10,6 +10,7 @@ import { ContextMenuHost } from "./components/ui/ContextMenu";
 import { FileDropOverlay } from "./components/FileDropOverlay";
 import { basename } from "./lib/relative-time";
 import { matchesPiAction } from "./lib/keybindings";
+import { backend, isTauriRuntime } from "./lib/tauri";
 import { translate, useI18n } from "./i18n";
 import { Slot, useExtensionHostStore } from "./sdk";
 
@@ -241,6 +242,31 @@ export const App: React.FC = () => {
       // Skip Pi CLI editor shortcuts while a modal is open
       if (store.activeModal || store.extensionDialogs.length > 0) return;
 
+      // Global Composer Undo / Redo when focus is outside the textarea (e.g. after clicking × on a file/image block)
+      if (!e.defaultPrevented) {
+        const active = document.activeElement as HTMLElement | null;
+        const inTextControl =
+          active &&
+          (active.tagName === "INPUT" ||
+            active.tagName === "TEXTAREA" ||
+            active.isContentEditable);
+        if (!inTextControl) {
+          if (mod && !e.altKey && !e.shiftKey && lowerKey === "z") {
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent("pi-desktop:composer-undo"));
+            return;
+          }
+          if (
+            (mod && !e.altKey && e.shiftKey && lowerKey === "z") ||
+            (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && lowerKey === "y")
+          ) {
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent("pi-desktop:composer-redo"));
+            return;
+          }
+        }
+      }
+
       // Optional Pi CLI session actions bound via keybindings.json
       if (matchesPiAction(e, "app.session.new", kb)) {
         e.preventDefault();
@@ -341,7 +367,11 @@ export const App: React.FC = () => {
           void store.abortActive();
           return;
         }
-        if (!store.composerText.trim()) {
+        if (
+          !store.composerText.trim() &&
+          store.composerFiles.length === 0 &&
+          store.composerAttachments.length === 0
+        ) {
           const now = Date.now();
           if (now - lastEscTimeRef.current < 450) {
             lastEscTimeRef.current = 0;
@@ -364,6 +394,61 @@ export const App: React.FC = () => {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Route macOS native Edit -> Undo / Redo menu events to Composer (or native input in modals)
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+
+    const routeEditCommand = (kind: "undo" | "redo") => {
+      const active = document.activeElement as HTMLElement | null;
+      const isNonComposerInput =
+        active &&
+        !active.classList.contains("pi-composer-textarea") &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.isContentEditable);
+
+      if (isNonComposerInput) {
+        try {
+          document.execCommand(kind);
+        } catch {
+          // Ignore unsupported environments
+        }
+        return;
+      }
+
+      const store = usePiStore.getState();
+      if (!store.activeModal && store.extensionDialogs.length === 0) {
+        window.dispatchEvent(
+          new CustomEvent(
+            kind === "undo"
+              ? "pi-desktop:composer-undo"
+              : "pi-desktop:composer-redo"
+          )
+        );
+      }
+    };
+
+    void Promise.all([
+      backend.onEditUndo(() => routeEditCommand("undo")),
+      backend.onEditRedo(() => routeEditCommand("redo")),
+    ])
+      .then((fns) => {
+        if (disposed) {
+          fns.forEach((fn) => Promise.resolve(fn()).catch(() => {}));
+        } else {
+          unlisteners.push(...fns);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      unlisteners.forEach((fn) => Promise.resolve(fn()).catch(() => {}));
+    };
   }, []);
 
   const closeModal = () => setActiveModal(null);

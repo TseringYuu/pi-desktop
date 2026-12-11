@@ -2,29 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { FileText, Image as ImageIcon, Upload } from "lucide-react";
 import { backend, isTauriRuntime, type DragDropEvent } from "../lib/tauri";
 import {
-  formatPiFileMention,
-  insertMentionsIntoComposerText,
   isSupportedImagePath,
   summarizeDroppedPaths,
 } from "../lib/file-drop";
+import { buildComposerFileAttachment } from "../lib/file-mentions";
 import { basename } from "../lib/relative-time";
-import { usePiStore, type ComposerAttachment } from "../store/usePiStore";
+import {
+  usePiStore,
+  type ComposerAttachment,
+  type ComposerFileAttachment,
+} from "../store/usePiStore";
 import { translate, useI18n } from "../i18n";
-
-function readActiveComposerSelection(): { start: number; end: number } | null {
-  if (typeof document === "undefined") return null;
-  const el = document.activeElement;
-  if (
-    el instanceof HTMLTextAreaElement &&
-    el.classList.contains("pi-composer-textarea")
-  ) {
-    return {
-      start: el.selectionStart ?? el.value.length,
-      end: el.selectionEnd ?? el.value.length,
-    };
-  }
-  return null;
-}
 
 function focusComposerAt(cursor?: number): void {
   if (typeof window === "undefined") return;
@@ -37,8 +25,9 @@ function focusComposerAt(cursor?: number): void {
 
 /**
  * Processes native OS file paths dropped onto the Tauri window:
- * - Supported image files (.png/.jpg/.jpeg/.webp/.gif) attach as ImageContent thumbnails.
- * - All other files and folders insert cleanly as Pi CLI `@path` mentions into the Composer.
+ * - Supported image files (.png/.jpg/.jpeg/.webp/.gif) attach as special Image Blocks.
+ * - All other files and folders attach as special File/Folder Blocks (serialized to
+ *   canonical Pi CLI `@path` mentions on send).
  * - Dropping a single folder outside the current workspace also offers a 1-click toast action
  *   to switch workspace without ever hijacking the user's active conversation unprompted.
  */
@@ -56,7 +45,7 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
   ) => translate(usePiStore.getState().locale, key, params);
 
   const imageAttachments: ComposerAttachment[] = [];
-  const mentions: string[] = [];
+  const fileAttachments: ComposerFileAttachment[] = [];
   const droppedDirs: string[] = [];
 
   for (const rawPath of uniquePaths) {
@@ -83,6 +72,7 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
           name: img.name,
           mimeType: img.mimeType,
           data: img.data,
+          path: resolvedPath,
         });
         continue;
       } catch (err) {
@@ -94,7 +84,7 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
           }),
           "error"
         );
-        // Fall through to @path mention so the user still gets a usable reference
+        // Fall through to structured file block so the user still gets a usable reference
       }
     }
 
@@ -102,33 +92,23 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
       droppedDirs.push(resolvedPath);
     }
 
-    const mention = formatPiFileMention(resolvedPath, { cwd, isDir });
-    if (mention) {
-      mentions.push(mention);
-    }
+    fileAttachments.push(
+      buildComposerFileAttachment(resolvedPath, { cwd, isDir })
+    );
   }
 
   if (imageAttachments.length > 0) {
     usePiStore.getState().addComposerAttachments(imageAttachments);
   }
 
-  let nextCursor: number | undefined;
-  if (mentions.length > 0) {
-    const curState = usePiStore.getState();
-    const sel = readActiveComposerSelection();
-    const { text, cursor } = insertMentionsIntoComposerText(
-      curState.composerText,
-      mentions,
-      sel
-    );
-    curState.setComposerText(text);
-    nextCursor = cursor;
+  if (fileAttachments.length > 0) {
+    usePiStore.getState().addComposerFiles(fileAttachments);
   }
 
-  if (imageAttachments.length > 0 || mentions.length > 0) {
-    // Dismiss blocking non-essential modal only if no modal is open; always focus composer
+  if (imageAttachments.length > 0 || fileAttachments.length > 0) {
+    // Focus composer cleanly unless a modal is open
     if (!usePiStore.getState().activeModal) {
-      focusComposerAt(nextCursor);
+      focusComposerAt();
     }
   }
 
@@ -156,11 +136,11 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
           }
         : undefined
     );
-  } else if (imageAttachments.length > 0 && mentions.length > 0) {
+  } else if (imageAttachments.length > 0 && fileAttachments.length > 0) {
     usePiStore.getState().pushToast(
       tr("drop.attachedSummary", {
         images: imageAttachments.length,
-        files: mentions.length,
+        files: fileAttachments.length,
       }),
       "info"
     );
@@ -169,9 +149,9 @@ export async function handleDroppedFilePaths(rawPaths: string[]): Promise<void> 
       tr("drop.imagesAttached", { count: imageAttachments.length }),
       "info"
     );
-  } else if (mentions.length > 0) {
+  } else if (fileAttachments.length > 0) {
     usePiStore.getState().pushToast(
-      tr("drop.filesInserted", { count: mentions.length }),
+      tr("drop.filesInserted", { count: fileAttachments.length }),
       "info"
     );
   }
@@ -204,18 +184,15 @@ function handleHtml5DroppedFiles(files: FileList | File[]): void {
   }
 
   if (others.length > 0) {
-    const mentions = others
-      .map((f) => formatPiFileMention(f.name))
-      .filter(Boolean);
-    if (mentions.length > 0) {
-      const st = usePiStore.getState();
-      const { text, cursor } = insertMentionsIntoComposerText(
-        st.composerText,
-        mentions,
-        readActiveComposerSelection()
-      );
-      st.setComposerText(text);
-      focusComposerAt(cursor);
+    const st = usePiStore.getState();
+    const cwd = st.cwd || null;
+    const fileItems = others
+      .map((f) => f.name.trim())
+      .filter(Boolean)
+      .map((name) => buildComposerFileAttachment(name, { cwd, isDir: false }));
+    if (fileItems.length > 0) {
+      st.addComposerFiles(fileItems);
+      focusComposerAt();
     }
   }
 }

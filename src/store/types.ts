@@ -34,6 +34,7 @@ import type {
   TrustStatus,
 } from "../lib/tauri";
 import type { LocaleSetting, ResolvedLocale } from "../i18n/core";
+import type { ComposerHistoryState } from "../lib/composer-history";
 import type { ThemeSetting } from "./preferences";
 
 export type ExtensionsTab = "mcp" | "skills" | "packages" | "prompts" | "desktop";
@@ -85,6 +86,31 @@ export interface ComposerAttachment {
   name: string;
   mimeType: string;
   data: string; // base64
+  /** Optional local filesystem path when attached via drag-and-drop or file picker */
+  path?: string;
+}
+
+export interface ComposerFileAttachment {
+  id: string;
+  /** Resolved local path or raw path string */
+  path: string;
+  /** Workspace-relative or absolute path serialized into Pi CLI `@path` on send */
+  displayPath: string;
+  /** Basename shown prominently on the file block */
+  name: string;
+  /** Optional parent directory context shown as subtle metadata */
+  parentDir: string | null;
+  /** Whether the attachment represents a directory */
+  isDir: boolean;
+}
+
+export interface SetComposerTextOptions {
+  /** Whether to push the previous snapshot to the undo stack (default true) */
+  recordHistory?: boolean;
+  /** Whether rapid sequential typing should coalesce into one undo step (default false) */
+  coalesce?: boolean;
+  /** Caret offset before the edit so Undo restores the exact cursor position */
+  prevCursor?: number;
 }
 
 export interface BackgroundSessionRuntime extends SessionRuntimeSlice {
@@ -100,6 +126,7 @@ export interface BackgroundSessionRuntime extends SessionRuntimeSlice {
   extensionWidgets: Record<string, ExtensionWidget>;
   composerText: string;
   composerAttachments: ComposerAttachment[];
+  composerFiles: ComposerFileAttachment[];
 }
 
 export interface UpdateSlice {
@@ -208,6 +235,8 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   // Composer state
   composerText: string;
   composerAttachments: ComposerAttachment[];
+  composerFiles: ComposerFileAttachment[];
+  composerHistory: ComposerHistoryState;
   promptHistory: string[];
 
   // Extension UI subprotocol
@@ -244,9 +273,15 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   reloadRuntime: (options?: { silentToast?: boolean }) => Promise<void>;
 
   // Prompting & execution
-  setComposerText: (text: string) => void;
+  setComposerText: (text: string, options?: SetComposerTextOptions) => void;
   addComposerAttachments: (items: ComposerAttachment[]) => void;
   removeComposerAttachment: (id: string) => void;
+  addComposerFiles: (items: ComposerFileAttachment[]) => void;
+  removeComposerFile: (id: string) => void;
+  removeLastComposerBlock: () => boolean;
+  undoComposer: (currentCursor?: number) => number | null;
+  redoComposer: (currentCursor?: number) => number | null;
+  clearComposerUndoHistory: () => void;
   submitInput: (
     overrideText?: string,
     mode?: "default" | "followUp"

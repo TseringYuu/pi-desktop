@@ -53,6 +53,18 @@ import {
   isSupportedImagePath,
   summarizeDroppedPaths,
 } from "../file-drop";
+import {
+  buildComposerFileAttachment,
+  findAtomicFileMentionDeletion,
+  findFileMentionsInText,
+  splitLeadingFileMentions,
+} from "../file-mentions";
+import {
+  emptyComposerHistory,
+  pushComposerUndo,
+  stepComposerRedo,
+  stepComposerUndo,
+} from "../composer-history";
 
 describe("UI helpers, i18n & session organization", () => {
   it("formats relative times accurately", () => {
@@ -1014,5 +1026,148 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
       previewNames: ["a.png", "b.ts", "c.md", "d.json"],
       overflowCount: 1,
     });
+  });
+
+  it("parses file mentions, supports atomic whole-token deletion, and renders inline file chips cleanly", () => {
+    const sample =
+      '请对比 @src/App.tsx 和 @"docs/design spec.md" 与 @docs/，忽略 alice@example.com、@types/react 和 `@ignored.ts`';
+    const mentions = findFileMentionsInText(sample, { skipCode: true });
+    expect(mentions.map((m) => [m.path, m.name, m.isDir])).toEqual([
+      ["src/App.tsx", "App.tsx", false],
+      ["docs/design spec.md", "design spec.md", false],
+      ["docs/", "docs", true],
+    ]);
+
+    // Backspace right after trailing space deletes entire `@src/App.tsx` atomically
+    const backAfterSpace = findAtomicFileMentionDeletion(
+      "Check @src/App.tsx now",
+      19,
+      19,
+      "backward"
+    );
+    expect(backAfterSpace?.text).toBe("Check now");
+    expect(backAfterSpace?.removed.path).toBe("src/App.tsx");
+
+    // Backspace inside quoted path deletes the whole quoted token atomically
+    const backInsideQuoted = findAtomicFileMentionDeletion(
+      'Open @"my folder/report.pdf" please',
+      15,
+      15,
+      "backward"
+    );
+    expect(backInsideQuoted?.text).toBe("Open please");
+    expect(backInsideQuoted?.removed.path).toBe("my folder/report.pdf");
+
+    // Forward Delete at start of token deletes whole token
+    const fwd = findAtomicFileMentionDeletion(
+      "See @README.md next",
+      4,
+      4,
+      "forward"
+    );
+    expect(fwd?.text).toBe("See next");
+    expect(fwd?.removed.path).toBe("README.md");
+
+    // Leading standalone file mention line splits out for user-message block header
+    const split = splitLeadingFileMentions(
+      '@src/App.tsx @"docs/my notes.md"\n\nSummarize these'
+    );
+    expect(split.leadingFiles.map((f) => f.name)).toEqual([
+      "App.tsx",
+      "my notes.md",
+    ]);
+    expect(split.bodyText).toBe("Summarize these");
+
+    // Mid-sentence mentions remain in bodyText for inline chip rendering
+    const inlineOnly = splitLeadingFileMentions("Compare @a.ts and @b.ts");
+    expect(inlineOnly.leadingFiles).toEqual([]);
+    expect(inlineOnly.bodyText).toBe("Compare @a.ts and @b.ts");
+
+    // Markdown fileChips renders inline `@file` blocks without touching code blocks or emails
+    const html = renderMarkdown(
+      'Check @src/App.tsx, @"docs/spec v2.md", `@code.ts`, user@example.com, @types/react\n\n```\n@fenced.ts\n```',
+      { breaks: true, fileChips: true }
+    );
+    expect(html).toContain('class="pi-inline-file-block"');
+    expect(html).toContain('data-file-link="src/App.tsx"');
+    expect(html).toContain('data-file-link="docs/spec v2.md"');
+    expect(html).not.toContain('data-file-link="code.ts"');
+    expect(html).not.toContain('data-file-link="fenced.ts"');
+    expect(html).not.toContain('data-file-link="example.com"');
+    expect(html).not.toContain('data-file-link="types/react"');
+  });
+
+  it("manages unified composer undo/redo history across typing, file blocks, and image blocks", () => {
+    const fileA = buildComposerFileAttachment("/work/repo/src/App.tsx", {
+      cwd: "/work/repo",
+    });
+    const imgA = {
+      id: "img-1",
+      name: "shot.png",
+      mimeType: "image/png",
+      data: "AAAA",
+    };
+
+    let history = emptyComposerHistory();
+    // Rapid typing coalesces into one checkpoint
+    history = pushComposerUndo(
+      history,
+      { text: "", attachments: [], files: [], cursor: 0 },
+      { text: "h", attachments: [], files: [] },
+      { coalesce: true, now: 1000 }
+    );
+    history = pushComposerUndo(
+      history,
+      { text: "h", attachments: [], files: [], cursor: 1 },
+      { text: "hi", attachments: [], files: [] },
+      { coalesce: true, now: 1200 }
+    );
+    expect(history.undoStack).toHaveLength(1);
+
+    // Structural attachment edit creates its own distinct checkpoint
+    history = pushComposerUndo(
+      history,
+      { text: "hi", attachments: [], files: [], cursor: 2 },
+      { text: "hi", attachments: [imgA], files: [fileA] },
+      { coalesce: false, now: 1300 }
+    );
+    expect(history.undoStack).toHaveLength(2);
+
+    // Undo #1 removes attached blocks while keeping "hi"
+    const u1 = stepComposerUndo(history, {
+      text: "hi",
+      attachments: [imgA],
+      files: [fileA],
+      cursor: 2,
+    });
+    expect(u1.restored?.text).toBe("hi");
+    expect(u1.restored?.files).toEqual([]);
+    expect(u1.restored?.attachments).toEqual([]);
+
+    // Undo #2 reverts "hi" back to ""
+    const u2 = stepComposerUndo(u1.history, {
+      text: "hi",
+      attachments: [],
+      files: [],
+      cursor: 2,
+    });
+    expect(u2.restored?.text).toBe("");
+
+    // Redo #1 -> "hi", Redo #2 -> restores file & image blocks
+    const r1 = stepComposerRedo(u2.history, {
+      text: "",
+      attachments: [],
+      files: [],
+      cursor: 0,
+    });
+    expect(r1.restored?.text).toBe("hi");
+    const r2 = stepComposerRedo(r1.history, {
+      text: "hi",
+      attachments: [],
+      files: [],
+      cursor: 2,
+    });
+    expect(r2.restored?.files).toHaveLength(1);
+    expect(r2.restored?.attachments).toHaveLength(1);
   });
 });

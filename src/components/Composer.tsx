@@ -1,13 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CornerDownLeft, File, Folder, Square, X } from "lucide-react";
+import { CornerDownLeft, File, Folder, Square } from "lucide-react";
 import { usePiStore, type ComposerAttachment } from "../store/usePiStore";
 import { BUILTIN_SLASH_COMMANDS } from "../protocol/pi-cli-commands";
 import { extractUserPlainText, type UserMessage } from "../protocol/pi-rpc";
 import { backend, type WorkspaceFileEntry } from "../lib/tauri";
 import { matchesPiAction } from "../lib/keybindings";
 import { useImeCompositionGuard } from "../lib/ime";
+import { formatPiFileMention } from "../lib/file-drop";
+import {
+  buildComposerFileAttachment,
+  findAtomicFileMentionDeletion,
+  findFileMentionsInText,
+  removeMentionRange,
+} from "../lib/file-mentions";
+import { handleDroppedFilePaths } from "./FileDropOverlay";
 import { ModelThinkingControl } from "./ModelThinkingControl";
 import { PlusMenu } from "./PlusMenu";
+import {
+  FileAttachmentBlock,
+  ImageAttachmentBlock,
+} from "./ui/AttachmentBlocks";
 import { useI18n } from "../i18n";
 import { Slot, useExtensionHostStore } from "../sdk";
 
@@ -51,6 +63,12 @@ export const Composer: React.FC = () => {
   const attachments = usePiStore((s) => s.composerAttachments);
   const addAttachments = usePiStore((s) => s.addComposerAttachments);
   const removeAttachment = usePiStore((s) => s.removeComposerAttachment);
+  const composerFiles = usePiStore((s) => s.composerFiles);
+  const addComposerFiles = usePiStore((s) => s.addComposerFiles);
+  const removeComposerFile = usePiStore((s) => s.removeComposerFile);
+  const removeLastComposerBlock = usePiStore((s) => s.removeLastComposerBlock);
+  const undoComposer = usePiStore((s) => s.undoComposer);
+  const redoComposer = usePiStore((s) => s.redoComposer);
   const submitInput = usePiStore((s) => s.submitInput);
   const abortActive = usePiStore((s) => s.abortActive);
   const dequeueToEditor = usePiStore((s) => s.dequeueToEditor);
@@ -70,6 +88,9 @@ export const Composer: React.FC = () => {
   const sdkCommands = useExtensionHostStore((s) => s.commands);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevCursorRef = useRef<number>(0);
+  const lastEditKindRef = useRef<"insert" | "delete" | "other">("other");
+  const nextEditNoCoalesceRef = useRef<boolean>(false);
   const ime = useImeCompositionGuard();
   const [overflowsMaxLines, setOverflowsMaxLines] = useState(false);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
@@ -129,12 +150,71 @@ export const Composer: React.FC = () => {
   const [fileIndex, setFileIndex] = useState(0);
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
 
+  const restoreCursor = useCallback((cursor: number) => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const clamped = Math.max(0, Math.min(el.value.length, cursor));
+      el.setSelectionRange(clamped, clamped);
+      prevCursorRef.current = clamped;
+    });
+  }, []);
+
+  const performUndo = useCallback(() => {
+    const curPos = textareaRef.current?.selectionStart ?? composerText.length;
+    const restoredCursor = undoComposer(curPos);
+    if (restoredCursor !== null) {
+      setHistoryIdx(-1);
+      setMentionQuery(null);
+      setFileResults([]);
+      lastEditKindRef.current = "other";
+      restoreCursor(restoredCursor);
+    }
+  }, [composerText.length, undoComposer, restoreCursor]);
+
+  const performRedo = useCallback(() => {
+    const curPos = textareaRef.current?.selectionStart ?? composerText.length;
+    const restoredCursor = redoComposer(curPos);
+    if (restoredCursor !== null) {
+      setHistoryIdx(-1);
+      setMentionQuery(null);
+      setFileResults([]);
+      lastEditKindRef.current = "other";
+      restoreCursor(restoredCursor);
+    }
+  }, [composerText.length, redoComposer, restoreCursor]);
+
+  // Listen for macOS native Edit -> Undo / Redo menu events forwarded from App.tsx
+  useEffect(() => {
+    const onUndoEvent = () => performUndo();
+    const onRedoEvent = () => performRedo();
+    window.addEventListener("pi-desktop:composer-undo", onUndoEvent);
+    window.addEventListener("pi-desktop:composer-redo", onRedoEvent);
+    return () => {
+      window.removeEventListener("pi-desktop:composer-undo", onUndoEvent);
+      window.removeEventListener("pi-desktop:composer-redo", onRedoEvent);
+    };
+  }, [performUndo, performRedo]);
+
   const isStreaming = Boolean(sessionState?.isStreaming);
   const isBusy = isStreaming || Boolean(liveBash?.running);
-  const canSend = composerText.trim().length > 0 || attachments.length > 0;
+  const canSend =
+    composerText.trim().length > 0 ||
+    attachments.length > 0 ||
+    composerFiles.length > 0;
 
-  const isShellMode = composerText.startsWith("!");
-  const isExcludedShell = composerText.startsWith("!!");
+  const inlineMentions = useMemo(
+    () => findFileMentionsInText(composerText, { skipCode: true }),
+    [composerText]
+  );
+  const hasAttachmentBlocks =
+    attachments.length > 0 ||
+    composerFiles.length > 0 ||
+    inlineMentions.length > 0;
+
+  const isShellMode = composerText.startsWith("!") && composerFiles.length === 0;
+  const isExcludedShell = composerText.startsWith("!!") && composerFiles.length === 0;
 
   // Auto-size textarea strictly from 1 line to 8 lines; show vertical scroll beyond 8 lines
   useEffect(() => {
@@ -257,19 +337,34 @@ export const Composer: React.FC = () => {
 
   const applyFileCandidate = (entry: WorkspaceFileEntry) => {
     if (!mentionQuery) return;
-    const insertion = entry.isDir ? `@${entry.path}/` : `@${entry.path} `;
-    const next =
-      composerText.slice(0, mentionQuery.start) +
-      insertion +
-      composerText.slice(mentionQuery.end);
-    setComposerText(next);
+    const before = composerText.slice(0, mentionQuery.start);
+    const after = composerText.slice(mentionQuery.end);
     setMentionQuery(null);
     setFileResults([]);
-    requestAnimationFrame(() => {
-      const pos = mentionQuery.start + insertion.length;
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(pos, pos);
+    lastEditKindRef.current = "other";
+
+    // When picking a file at an empty composer, attach it directly as a clean File Block
+    if (!before.trim() && !after.trim()) {
+      setComposerText("", { recordHistory: false });
+      addComposerFiles([
+        buildComposerFileAttachment(entry.path, {
+          cwd: cwd || null,
+          isDir: entry.isDir,
+        }),
+      ]);
+      restoreCursor(0);
+      return;
+    }
+
+    // Mid-sentence `@` mention: keep inline order and properly quote paths with spaces
+    const formatted = formatPiFileMention(entry.path, { isDir: entry.isDir });
+    const insertion = `${formatted} `;
+    const next = before + insertion + after;
+    setComposerText(next, {
+      coalesce: false,
+      prevCursor: mentionQuery.start,
     });
+    restoreCursor(mentionQuery.start + insertion.length);
   };
 
   const handleAttachImages = async () => {
@@ -284,9 +379,20 @@ export const Composer: React.FC = () => {
           name: res.name,
           mimeType: res.mimeType,
           data: res.data,
+          path: fp,
         });
       }
       addAttachments(loaded);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleAttachFiles = async () => {
+    try {
+      const files = await backend.pickFiles();
+      if (files.length === 0) return;
+      await handleDroppedFilePaths(files);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -320,7 +426,25 @@ export const Composer: React.FC = () => {
       if (hasImage) {
         e.preventDefault();
         readBrowserImageFiles(items);
+        return;
       }
+    }
+    // Text paste should always create a distinct undo checkpoint
+    nextEditNoCoalesceRef.current = true;
+    prevCursorRef.current = e.currentTarget.selectionStart ?? composerText.length;
+  };
+
+  const handleBeforeInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
+    const native = e.nativeEvent as InputEvent | undefined;
+    const inputType = native?.inputType;
+    if (inputType === "historyUndo") {
+      e.preventDefault();
+      performUndo();
+      return;
+    }
+    if (inputType === "historyRedo") {
+      e.preventDefault();
+      performRedo();
     }
   };
 
@@ -328,6 +452,28 @@ export const Composer: React.FC = () => {
     // Never hijack Enter/Escape/Arrow keys while an IME (e.g. Chinese Pinyin) is composing
     // or right after macOS WKWebView dispatches compositionend before the confirming Enter.
     if (ime.isImeEvent(e)) {
+      return;
+    }
+
+    const el = textareaRef.current;
+    if (el) {
+      prevCursorRef.current = el.selectionStart ?? composerText.length;
+    }
+
+    // 0. Unified Composer Undo / Redo (Cmd+Z / Ctrl+Z / Cmd+Shift+Z / Ctrl+Shift+Z / Ctrl+Y)
+    const mod = e.metaKey || e.ctrlKey;
+    const keyLower = e.key.toLowerCase();
+    if (mod && !e.altKey && !e.shiftKey && keyLower === "z") {
+      e.preventDefault();
+      performUndo();
+      return;
+    }
+    if (
+      (mod && !e.altKey && e.shiftKey && keyLower === "z") ||
+      (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && keyLower === "y")
+    ) {
+      e.preventDefault();
+      performRedo();
       return;
     }
 
@@ -359,6 +505,50 @@ export const Composer: React.FC = () => {
         e.preventDefault();
         setMentionQuery(null);
         setFileResults([]);
+        return;
+      }
+    }
+
+    // 1b. Atomic deletion of file/image blocks and inline `@file` tokens
+    if (
+      (e.key === "Backspace" || e.key === "Delete") &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !(mentionQuery && fileResults.length > 0)
+    ) {
+      const selStart = el?.selectionStart ?? composerText.length;
+      const selEnd = el?.selectionEnd ?? composerText.length;
+      const direction = e.key === "Backspace" ? "backward" : "forward";
+      const atomic = findAtomicFileMentionDeletion(
+        composerText,
+        selStart,
+        selEnd,
+        direction
+      );
+      if (atomic) {
+        e.preventDefault();
+        lastEditKindRef.current = "other";
+        setHistoryIdx(-1);
+        setComposerText(atomic.text, {
+          coalesce: false,
+          prevCursor: selStart,
+        });
+        restoreCursor(atomic.cursor);
+        return;
+      }
+      // Pressing Backspace at the very start of the textarea atomically deletes the last file/image block
+      if (
+        e.key === "Backspace" &&
+        !e.repeat &&
+        selStart === 0 &&
+        selEnd === 0 &&
+        (composerFiles.length > 0 || attachments.length > 0)
+      ) {
+        e.preventDefault();
+        lastEditKindRef.current = "other";
+        removeLastComposerBlock();
         return;
       }
     }
@@ -700,39 +890,53 @@ export const Composer: React.FC = () => {
           </div>
         )}
 
-        {/* Image Attachment Thumbnails */}
-        {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-3.5 pt-3 pb-1">
+        {/* Special Image & File Attachment Blocks Strip */}
+        {hasAttachmentBlocks && (
+          <div
+            data-composer-blocks="true"
+            className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3 pb-0.5"
+          >
             {attachments.map((att) => (
-              <div
+              <ImageAttachmentBlock
                 key={att.id}
-                className="group relative flex items-center gap-2 rounded-lg p-1 pr-2"
-                style={{
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border-subtle)",
+                src={`data:${att.mimeType};base64,${att.data}`}
+                name={att.name}
+                mimeType={att.mimeType}
+                path={att.path}
+                variant="composer"
+                onRemove={() => removeAttachment(att.id)}
+              />
+            ))}
+            {composerFiles.map((file) => (
+              <FileAttachmentBlock
+                key={file.id}
+                path={file.path}
+                name={file.name}
+                parentDir={file.parentDir}
+                isDir={file.isDir}
+                variant="composer"
+                onRemove={() => removeComposerFile(file.id)}
+              />
+            ))}
+            {inlineMentions.map((m) => (
+              <FileAttachmentBlock
+                key={`inline-${m.start}-${m.path}`}
+                path={m.path}
+                name={m.name}
+                parentDir={m.parentDir}
+                isDir={m.isDir}
+                variant="composer"
+                inlineRef
+                onRemove={() => {
+                  const res = removeMentionRange(composerText, m.start, m.end);
+                  lastEditKindRef.current = "other";
+                  setComposerText(res.text, {
+                    coalesce: false,
+                    prevCursor: m.end,
+                  });
+                  restoreCursor(res.cursor);
                 }}
-              >
-                <img
-                  src={`data:${att.mimeType};base64,${att.data}`}
-                  alt={att.name}
-                  className="h-9 w-9 rounded object-cover"
-                />
-                <span
-                  className="max-w-[120px] truncate text-[11.5px]"
-                  style={{ color: "var(--text-secondary)" }}
-                >
-                  {att.name}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => removeAttachment(att.id)}
-                  className="ml-0.5 rounded-full p-0.5 border-none bg-transparent cursor-pointer"
-                  style={{ color: "var(--text-tertiary)" }}
-                  aria-label={`${t("common.remove")} ${att.name}`}
-                >
-                  <X size={12} />
-                </button>
-              </div>
+              />
             ))}
           </div>
         )}
@@ -773,22 +977,60 @@ export const Composer: React.FC = () => {
               ref={textareaRef}
               rows={1}
               value={composerText}
+              onBeforeInput={handleBeforeInput}
               onChange={(e) => {
                 const v = e.target.value;
-                setComposerText(v);
+                const delta = v.length - composerText.length;
+                const editKind: "insert" | "delete" | "other" =
+                  delta > 0 ? "insert" : delta < 0 ? "delete" : "other";
+                const isNewlineJump =
+                  (v.endsWith("\n") && !composerText.endsWith("\n")) ||
+                  (!v.endsWith("\n") && composerText.endsWith("\n"));
+                const shouldCoalesce =
+                  !nextEditNoCoalesceRef.current &&
+                  !isNewlineJump &&
+                  Math.abs(delta) <= 2 &&
+                  editKind !== "other" &&
+                  editKind === lastEditKindRef.current;
+
+                nextEditNoCoalesceRef.current = false;
+                lastEditKindRef.current = editKind;
+
+                setComposerText(v, {
+                  coalesce: shouldCoalesce,
+                  prevCursor: prevCursorRef.current,
+                });
+                const nextPos = e.target.selectionStart ?? v.length;
+                prevCursorRef.current = nextPos;
                 setHistoryIdx(-1);
-                detectFileMention(v, e.target.selectionStart ?? v.length);
+                detectFileMention(v, nextPos);
+              }}
+              onCut={() => {
+                nextEditNoCoalesceRef.current = true;
+                prevCursorRef.current =
+                  textareaRef.current?.selectionStart ?? composerText.length;
+              }}
+              onSelect={(e) => {
+                prevCursorRef.current =
+                  e.currentTarget.selectionStart ?? e.currentTarget.value.length;
               }}
               onClick={(e) => {
                 const el = e.currentTarget;
-                detectFileMention(el.value, el.selectionStart ?? el.value.length);
+                const pos = el.selectionStart ?? el.value.length;
+                prevCursorRef.current = pos;
+                detectFileMention(el.value, pos);
               }}
               onKeyUp={(e) => {
                 const el = e.currentTarget;
-                detectFileMention(el.value, el.selectionStart ?? el.value.length);
+                const pos = el.selectionStart ?? el.value.length;
+                prevCursorRef.current = pos;
+                detectFileMention(el.value, pos);
               }}
               onCompositionStart={ime.onCompositionStart}
-              onCompositionEnd={ime.onCompositionEnd}
+              onCompositionEnd={() => {
+                nextEditNoCoalesceRef.current = true;
+                ime.onCompositionEnd();
+              }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               aria-label={
@@ -811,6 +1053,7 @@ export const Composer: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <PlusMenu
               onAttachImage={() => void handleAttachImages()}
+              onAttachFile={() => void handleAttachFiles()}
               onTriggerFileMention={() => {
                 const prefix = composerText && !composerText.endsWith(" ") ? `${composerText} @` : `${composerText}@`;
                 setComposerText(prefix);

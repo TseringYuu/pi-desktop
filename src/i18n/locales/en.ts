@@ -115,6 +115,7 @@ export const en: Record<MessageKey, string> = {
   "msg.toolGroupErrors": "{count} failed",
   "msg.expandPrompt": "Show more",
   "msg.collapsePrompt": "Show less",
+  "msg.previewImage": "Preview image",
 
   // Relative time
   "time.justNow": "just now",
@@ -138,6 +139,8 @@ export const en: Record<MessageKey, string> = {
   "composer.send": "Send (Enter)",
   "composer.steerTip": "Send steering (Enter) · Follow-up (⌥Enter)",
   "composer.openMenu": "Workspace, attachments & actions",
+  "composer.removeAttachment": "Remove attachment",
+  "composer.folderBadge": "Folder",
 
   // Slash command categories & built-in descriptions
   "cmd.cat.model": "model",
@@ -187,6 +190,8 @@ export const en: Record<MessageKey, string> = {
   "plus.trustAsk": "Ask",
   "plus.attachImage": "Attach image",
   "plus.attachImageHint": "Paste / Drop",
+  "plus.attachFile": "Attach file",
+  "plus.attachFileHint": "Drop / Browse",
   "plus.mentionFile": "Reference workspace file",
   "plus.slashCommands": "Command palette",
   "plus.runShellIncluded": "Run shell (include in context)",

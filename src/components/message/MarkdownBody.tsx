@@ -8,10 +8,15 @@ export const MarkdownBody: React.FC<{
   text: string;
   className?: string;
   breaks?: boolean;
-}> = React.memo(({ text, className = "pi-markdown", breaks = false }) => {
-  const { t } = useI18n();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => renderMarkdown(text, { breaks }), [text, breaks]);
+  fileChips?: boolean;
+}> = React.memo(
+  ({ text, className = "pi-markdown", breaks = false, fileChips = false }) => {
+    const { t } = useI18n();
+    const containerRef = useRef<HTMLDivElement>(null);
+    const html = useMemo(
+      () => renderMarkdown(text, { breaks, fileChips }),
+      [text, breaks, fileChips]
+    );
   const copyLabel = t("common.copy");
   const copiedLabel = t("common.copied");
   const hasCopyCode = html.includes("data-copy-code");

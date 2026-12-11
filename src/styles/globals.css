@@ -672,6 +672,153 @@ input[type="number"] {
   text-decoration-color: var(--text-primary);
 }
 
+/* Inline special file/folder blocks inside sent user messages (`@path`) */
+.pi-markdown a.pi-inline-file-block {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: -2px;
+  max-width: 240px;
+  padding: 1px 7px 1px 6px;
+  margin: 0 2px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-medium);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.pi-markdown a.pi-inline-file-block:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  text-decoration: none;
+}
+
+.pi-inline-file-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.pi-markdown a.pi-inline-file-block[data-file-dir="true"] .pi-inline-file-icon {
+  color: var(--status-info);
+}
+
+.pi-inline-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Special File & Image Attachment Blocks (Composer & User Messages) */
+.pi-file-block,
+.pi-image-block-composer {
+  height: 40px;
+  padding: 4px 8px 4px 6px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-medium);
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  outline: none;
+}
+
+.pi-file-block:hover,
+.pi-image-block-composer:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.pi-file-block:focus-visible,
+.pi-image-block-composer:focus-visible,
+.pi-image-block-message:focus-visible {
+  border-color: var(--status-info);
+  box-shadow: 0 0 0 2px rgba(120, 168, 232, 0.22);
+}
+
+.pi-file-block-message {
+  height: 36px;
+  padding: 3px 9px 3px 6px;
+  background: var(--bg-canvas);
+  border-color: var(--border-subtle);
+}
+
+.pi-file-block-message:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-medium);
+}
+
+.pi-file-block[data-inline-ref="true"] {
+  border-style: dashed;
+}
+
+.pi-file-block-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.pi-file-block-message .pi-file-block-icon {
+  background: var(--bg-surface);
+}
+
+.pi-file-block-icon[data-is-dir="true"] {
+  color: var(--status-info);
+}
+
+.pi-attachment-remove {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: var(--text-tertiary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.pi-file-block:hover .pi-attachment-remove,
+.pi-image-block-composer:hover .pi-attachment-remove,
+.pi-attachment-remove:hover {
+  opacity: 1;
+}
+
+.pi-attachment-remove:hover {
+  background: var(--bg-surface-active);
+  color: var(--text-primary);
+}
+
+.pi-image-block-message {
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pi-image-block-message:hover {
+  border-color: var(--border-medium);
+}
+
+.pi-image-block-badge {
+  background: rgba(11, 12, 14, 0.72);
+  color: #eceef2;
+  backdrop-filter: blur(4px);
+}
+
+.pi-image-block-zoom {
+  background: rgba(11, 12, 14, 0.72);
+  color: #eceef2;
+  backdrop-filter: blur(4px);
+}
+
 .pi-markdown blockquote {
   margin: 0.8em 0;
   padding: 0.2em 0 0.2em 1em;

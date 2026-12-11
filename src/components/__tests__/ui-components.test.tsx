@@ -9,7 +9,11 @@ import { ModalShell } from "../Modals/ModalShell";
 import { ContextMenuHost, openContextMenu } from "../ui/ContextMenu";
 import { AppErrorBoundary } from "../AppErrorBoundary";
 import { FileDropOverlay } from "../FileDropOverlay";
+import { Composer } from "../Composer";
+import { UserMessageView } from "../message/UserMessageView";
 import { backend, type DragDropEvent } from "../../lib/tauri";
+import { buildComposerFileAttachment } from "../../lib/file-mentions";
+import { emptyComposerHistory } from "../../lib/composer-history";
 import { usePiStore } from "../../store/usePiStore";
 
 afterEach(() => {
@@ -198,6 +202,8 @@ describe("Core UI & Accessibility components", () => {
       cwd: "/work/demo",
       composerText: "Please check",
       composerAttachments: [],
+      composerFiles: [],
+      composerHistory: emptyComposerHistory(),
       toasts: [],
     });
 
@@ -236,11 +242,141 @@ describe("Core UI & Accessibility components", () => {
     });
 
     const state = usePiStore.getState();
-    expect(state.composerText).toBe("Please check @src/App.tsx ");
+    expect(state.composerText).toBe("Please check");
+    expect(state.composerFiles).toHaveLength(1);
+    expect(state.composerFiles[0].displayPath).toBe("src/App.tsx");
+    expect(state.composerFiles[0].name).toBe("App.tsx");
     expect(state.composerAttachments).toHaveLength(1);
     expect(state.composerAttachments[0].name).toBe("mockup.png");
+    expect(state.composerAttachments[0].path).toBe("/tmp/mockup.png");
 
     readImgSpy.mockRestore();
     dragSpy.mockRestore();
+  });
+
+  it("supports Composer special file/image blocks, atomic whole-block deletion, and Cmd+Z undo/redo", () => {
+    const fileAtt = buildComposerFileAttachment("/work/demo/src/App.tsx", {
+      cwd: "/work/demo",
+    });
+
+    usePiStore.setState({
+      cwd: "/work/demo",
+      composerText: "",
+      composerAttachments: [
+        {
+          id: "img-1",
+          name: "design.png",
+          mimeType: "image/png",
+          data: "iVBORw0KGgo=",
+          path: "/tmp/design.png",
+        },
+      ],
+      composerFiles: [fileAtt],
+      composerHistory: emptyComposerHistory(),
+      sessionState: null,
+      liveBash: null,
+      messages: [],
+      promptHistory: [],
+      steeringQueue: [],
+      followUpQueue: [],
+      extensionWidgets: {},
+      dynamicCommands: [],
+      keybindings: {},
+    });
+
+    const { container } = render(<Composer />);
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      ".pi-composer-textarea"
+    )!;
+    expect(textarea).toBeInTheDocument();
+
+    // Special Image & File blocks render inside the Composer block strip
+    expect(
+      container.querySelector('[data-attachment-block="image"]')
+    ).toBeInTheDocument();
+    expect(
+      container.querySelector('[data-attachment-block="file"]')
+    ).toBeInTheDocument();
+    expect(screen.getByText("App.tsx")).toBeInTheDocument();
+    expect(screen.getByText("design.png")).toBeInTheDocument();
+
+    // Atomic Backspace at offset 0 deletes the last File Block in one keypress
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(usePiStore.getState().composerFiles).toHaveLength(0);
+    expect(usePiStore.getState().composerAttachments).toHaveLength(1);
+
+    // Second Backspace at offset 0 deletes the Image Block in one keypress
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(usePiStore.getState().composerAttachments).toHaveLength(0);
+
+    // Cmd+Z restores Image Block, second Cmd+Z restores File Block
+    fireEvent.keyDown(textarea, { key: "z", metaKey: true });
+    expect(usePiStore.getState().composerAttachments).toHaveLength(1);
+    fireEvent.keyDown(textarea, { key: "z", metaKey: true });
+    expect(usePiStore.getState().composerFiles).toHaveLength(1);
+
+    // Cmd+Shift+Z redoes deletion
+    fireEvent.keyDown(textarea, { key: "z", metaKey: true, shiftKey: true });
+    expect(usePiStore.getState().composerFiles).toHaveLength(0);
+
+    // Inline `@file` mention in textarea is deleted atomically in one Backspace and restored via Cmd+Z
+    act(() => {
+      usePiStore.getState().setComposerText("Review @src/main.ts ", {
+        coalesce: false,
+      });
+    });
+    expect(screen.getByText("main.ts")).toBeInTheDocument();
+    textarea.setSelectionRange(20, 20);
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(usePiStore.getState().composerText).toBe("Review");
+
+    // Undo via macOS menu custom event restores `@src/main.ts ` whole
+    act(() => {
+      window.dispatchEvent(new CustomEvent("pi-desktop:composer-undo"));
+    });
+    expect(usePiStore.getState().composerText).toBe("Review @src/main.ts ");
+  });
+
+  it("renders special image blocks, leading file blocks, and inline file blocks in sent UserMessageView", () => {
+    const { container } = render(
+      <UserMessageView
+        userMsg={{
+          role: "user",
+          timestamp: Date.now(),
+          content: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              data: "iVBORw0KGgo=",
+            },
+            {
+              type: "text",
+              text: '@src/App.tsx @"docs/design spec.md"\n\nPlease compare @src/main.ts with `@ignored.ts`',
+            },
+          ],
+        }}
+      />
+    );
+
+    // Framed image attachment block
+    const imgBlock = container.querySelector(
+      '[data-attachment-block="image"][data-attachment-variant="message"]'
+    );
+    expect(imgBlock).toBeInTheDocument();
+
+    // Leading file attachment blocks extracted above body
+    const fileBlocks = container.querySelectorAll(
+      '[data-attachment-block="file"][data-attachment-variant="message"]'
+    );
+    expect(fileBlocks).toHaveLength(2);
+    expect(screen.getByText("App.tsx")).toBeInTheDocument();
+    expect(screen.getByText("design spec.md")).toBeInTheDocument();
+
+    // Inline `@src/main.ts` renders as special inline file block, while `@ignored.ts` in code stays plain code
+    const inlineChips = container.querySelectorAll(".pi-inline-file-block");
+    expect(inlineChips).toHaveLength(1);
+    expect(inlineChips[0]).toHaveAttribute("data-file-link", "src/main.ts");
+    expect(inlineChips[0].textContent).toContain("main.ts");
   });
 });

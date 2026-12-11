@@ -26,6 +26,12 @@ use serde_json::Value;
 use sessions::SessionSummary;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use tauri::menu::{
+    AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
+};
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
 use tauri::{AppHandle, State};
 
 struct AppState {
@@ -582,6 +588,96 @@ fn trigger_macos_local_network_permission() {
     });
 }
 
+/// Builds the native macOS menu bar matching Tauri's default menu, except Edit -> Undo / Redo
+/// route to the webview (`pi://edit-undo` / `pi://edit-redo`) instead of AppKit's native
+/// `undo:` selector so React-controlled Composer Undo/Redo (including file & image blocks)
+/// works reliably even when WKWebView's internal NSUndoManager is empty.
+#[cfg(target_os = "macos")]
+fn build_macos_menu(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let undo_item = MenuItem::with_id(app_handle, "edit-undo", "Undo", true, Some("CmdOrCtrl+Z"))?;
+    let redo_item = MenuItem::with_id(
+        app_handle,
+        "edit-redo",
+        "Redo",
+        true,
+        Some("CmdOrCtrl+Shift+Z"),
+    )?;
+
+    let window_menu = Submenu::with_id_and_items(
+        app_handle,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app_handle, None)?,
+            &PredefinedMenuItem::maximize(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::close_window(app_handle, None)?,
+        ],
+    )?;
+
+    let help_menu = Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?;
+
+    Menu::with_items(
+        app_handle,
+        &[
+            &Submenu::with_items(
+                app_handle,
+                pkg_info.name.clone(),
+                true,
+                &[
+                    &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::services(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::hide(app_handle, None)?,
+                    &PredefinedMenuItem::hide_others(app_handle, None)?,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::quit(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "File",
+                true,
+                &[&PredefinedMenuItem::close_window(app_handle, None)?],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "Edit",
+                true,
+                &[
+                    &undo_item,
+                    &redo_item,
+                    &PredefinedMenuItem::separator(app_handle)?,
+                    &PredefinedMenuItem::cut(app_handle, None)?,
+                    &PredefinedMenuItem::copy(app_handle, None)?,
+                    &PredefinedMenuItem::paste(app_handle, None)?,
+                    &PredefinedMenuItem::select_all(app_handle, None)?,
+                ],
+            )?,
+            &Submenu::with_items(
+                app_handle,
+                "View",
+                true,
+                &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+            )?,
+            &window_menu,
+            &help_menu,
+        ],
+    )
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let rpc_manager = Arc::new(RpcManager::new());
@@ -590,9 +686,28 @@ pub fn run() {
     let app = tauri::Builder::default()
         .setup(|app| {
             #[cfg(target_os = "macos")]
-            trigger_macos_local_network_permission();
+            {
+                if let Ok(menu) = build_macos_menu(app.handle()) {
+                    let _ = app.set_menu(menu);
+                }
+                trigger_macos_local_network_permission();
+            }
             desktop_extensions::spawn_extensions_watcher(app.handle().clone());
             Ok(())
+        })
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            match event.id().as_ref() {
+                "edit-undo" => {
+                    let _ = app.emit("pi://edit-undo", ());
+                }
+                "edit-redo" => {
+                    let _ = app.emit("pi://edit-redo", ());
+                }
+                _ => {}
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())

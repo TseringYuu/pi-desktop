@@ -15,6 +15,7 @@ import {
   parseFileTarget,
   parseLinkTarget,
 } from "../../lib/context-targets";
+import { buildComposerFileAttachment } from "../../lib/file-mentions";
 import { usePiStore } from "../../store/usePiStore";
 import { translate, type MessageKey } from "../../i18n";
 
@@ -54,12 +55,25 @@ function toastCopied(key: MessageKey): void {
   usePiStore.getState().pushToast(tr(key), "info");
 }
 
-function insertFileMentionToComposer(relOrAbsPath: string): void {
+function insertFileMentionToComposer(
+  rawOrResolvedPath: string,
+  options?: { isDir?: boolean; displayLabel?: string }
+): void {
   const store = usePiStore.getState();
-  const current = store.composerText;
-  const prefix = current.length > 0 && !/\s$/.test(current) ? " " : "";
-  store.setComposerText(`${current}${prefix}@${relOrAbsPath} `);
-  store.pushToast(tr("ctx.insertedMention", { path: relOrAbsPath }), "info");
+  const attachment = buildComposerFileAttachment(rawOrResolvedPath, {
+    cwd: store.cwd || null,
+    isDir: options?.isDir,
+  });
+  store.addComposerFiles([attachment]);
+  store.pushToast(
+    tr("ctx.insertedMention", {
+      path: options?.displayLabel ?? attachment.displayPath,
+    }),
+    "info"
+  );
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("pi-desktop:focus-composer"));
+  }
 }
 
 export function openLinkContextMenu(
@@ -235,7 +249,10 @@ export async function openFileContextMenu(
       icon: <AtSign size={12.5} />,
       dividerBefore: true,
       onSelect: () => {
-        insertFileMentionToComposer(relPath ?? resolvedPath);
+        insertFileMentionToComposer(resolvedPath, {
+          isDir,
+          displayLabel: relPath ?? resolvedPath,
+        });
       },
     });
   }
