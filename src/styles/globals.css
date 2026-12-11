@@ -1,0 +1,1111 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   Pi Desktop — Swiss/Japanese Minimalist Design Tokens
+   ========================================================================== */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #0b0c0e;
+  --bg-sidebar: #0e1013;
+  --bg-surface: #13151a;
+  --bg-surface-hover: #191c23;
+  --bg-surface-active: #1f232c;
+  --bg-elevated: #171a20;
+  --bg-composer: #121419;
+  --bg-code: #0e1015;
+  --bg-user-bubble: #181b22;
+
+  --session-active-bg: #1c1f26;
+  --session-active-hover-bg: #22262e;
+  --session-active-border: rgba(255, 255, 255, 0.085);
+  --session-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --session-active-bar: rgba(236, 238, 242, 0.52);
+  --session-running-dot: #78a8e8;
+
+  --shimmer-base: rgba(152, 159, 173, 0.52);
+  --shimmer-mid: rgba(206, 212, 224, 0.78);
+  --shimmer-highlight: rgba(244, 247, 252, 0.98);
+  --shimmer-strong-base: rgba(196, 203, 216, 0.62);
+  --shimmer-strong-mid: rgba(232, 236, 244, 0.84);
+  --shimmer-strong-highlight: rgba(255, 255, 255, 1);
+
+  --border-subtle: rgba(255, 255, 255, 0.068);
+  --border-medium: rgba(255, 255, 255, 0.115);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text-primary: #eceef2;
+  --text-secondary: #989fad;
+  --text-tertiary: #656c7a;
+  --text-faint: #444a56;
+
+  --accent-solid: #eceef2;
+  --accent-solid-fg: #0b0c0e;
+  --accent-soft: rgba(236, 238, 242, 0.08);
+
+  --energy-track: rgba(255, 255, 255, 0.13);
+  --energy-low: #9aa4b6;
+  --energy-mid: #d9a557;
+  --energy-high: #e8894c;
+  --energy-max: #f27449;
+
+  --status-ok: #59b984;
+  --status-warn: #deb056;
+  --status-err: #e06c75;
+  --status-info: #78a8e8;
+
+  --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.075);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f7f7f8;
+  --bg-surface: #f4f5f7;
+  --bg-surface-hover: #eceef1;
+  --bg-surface-active: #e4e7ec;
+  --bg-elevated: #ffffff;
+  --bg-composer: #f8f9fa;
+  --bg-code: #f5f6f8;
+  --bg-user-bubble: #f2f4f7;
+
+  --session-active-bg: #ffffff;
+  --session-active-hover-bg: #ffffff;
+  --session-active-border: rgba(16, 18, 24, 0.09);
+  --session-active-shadow: 0 1px 2px rgba(16, 18, 24, 0.055);
+  --session-active-bar: rgba(20, 22, 26, 0.45);
+  --session-running-dot: #2d6bc4;
+
+  --shimmer-base: rgba(114, 122, 136, 0.56);
+  --shimmer-mid: rgba(62, 68, 80, 0.78);
+  --shimmer-highlight: rgba(18, 20, 24, 0.96);
+  --shimmer-strong-base: rgba(74, 82, 96, 0.66);
+  --shimmer-strong-mid: rgba(40, 44, 52, 0.84);
+  --shimmer-strong-highlight: rgba(10, 12, 16, 1);
+
+  --border-subtle: rgba(16, 18, 24, 0.075);
+  --border-medium: rgba(16, 18, 24, 0.125);
+  --border-strong: rgba(16, 18, 24, 0.2);
+
+  --text-primary: #14161a;
+  --text-secondary: #565d6a;
+  --text-tertiary: #878e9b;
+  --text-faint: #b3b8c2;
+
+  --accent-solid: #14161a;
+  --accent-solid-fg: #ffffff;
+  --accent-soft: rgba(20, 22, 26, 0.06);
+
+  --energy-track: rgba(20, 22, 26, 0.14);
+  --energy-low: #687385;
+  --energy-mid: #c58429;
+  --energy-high: #d46b28;
+  --energy-max: #d95226;
+
+  --status-ok: #268a57;
+  --status-warn: #b87c19;
+  --status-err: #c93f4a;
+  --status-info: #2d6bc4;
+
+  --shadow-popover: 0 10px 30px rgba(16, 18, 24, 0.12), 0 0 0 1px rgba(16, 18, 24, 0.08);
+  --shadow-modal: 0 24px 60px rgba(16, 18, 24, 0.18), 0 0 0 1px rgba(16, 18, 24, 0.09);
+
+  --scrollbar-thumb: rgba(16, 18, 24, 0.15);
+  --scrollbar-thumb-hover: rgba(16, 18, 24, 0.28);
+}
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Monaco", ui-monospace, monospace;
+  --composer-line-height: 22px;
+  --sidebar-width: 256px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+img,
+button,
+a {
+  -webkit-user-drag: none;
+}
+
+/* Zero-layout-shift scrollbars globally:
+ * Suppress WebKit's layout-consuming classic scrollbar track across every scroll container
+ * (sidebar, chat, modals, dropdowns, code blocks, textarea) so appearing/disappearing
+ * scrollbars NEVER squeeze or shift layout by even 1px. Primary panels render a floating
+ * 0px-layout OverlayScrollbarThumb on scroll.
+ */
+* {
+  scrollbar-width: none;
+}
+
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.pi-scroll-auto {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Unified 150ms collapse/expand transition (exact intrinsic height via CSS Grid) */
+.pi-collapsible {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
+}
+
+.pi-collapsible[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pi-collapsible[data-open="false"] {
+  pointer-events: none;
+}
+
+.pi-collapsible-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Crisp 150ms pop-in for desktop right-click context menus */
+@keyframes pi-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.965) translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.pi-context-menu {
+  transform-origin: top left;
+  animation: pi-menu-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Low-specificity default surface classes for semantic SDK regions so extensions
+   can cleanly restyle any area via [data-pi-region="..."] / [data-pi-part="..."]
+   without fighting inline style specificity. */
+.pi-region-app {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+}
+
+.pi-region-sidebar {
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.pi-part-composer-card {
+  background: var(--bg-composer);
+  border: 1px solid var(--border-medium);
+}
+
+.pi-part-user-bubble {
+  background: var(--bg-user-bubble);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Calm, low-key minimap at rest; smoothly lifts into focus on hover or drag */
+.pi-minimap-track {
+  opacity: 0.45;
+  transition: opacity 180ms ease;
+}
+
+.pi-minimap-track:hover,
+.pi-minimap-track[data-dragging="true"] {
+  opacity: 1;
+}
+
+.pi-minimap-track:hover .pi-minimap-frame {
+  border-color: var(--border-strong) !important;
+}
+
+/* Generous invisible grab slop so even a compact viewport frame stays effortless to drag */
+.pi-minimap-frame::before {
+  content: "";
+  position: absolute;
+  inset: -5px -2px;
+}
+
+/* Skip off-screen layout/paint for long conversation transcripts */
+.pi-turn-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* Paint-isolated sidebar scroll area so row hover repaints never trigger WKWebView border/icon flicker */
+.pi-sidebar-scroll {
+  contain: paint;
+  isolation: isolate;
+  transform: translateZ(0);
+}
+
+/* Sidebar session item: crisp neutral active pill without transform/opacity layer churn */
+.pi-session-item {
+  --session-item-bg: var(--bg-sidebar);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.pi-session-item:hover,
+.pi-session-item[data-menu-open="true"] {
+  --session-item-bg: var(--bg-surface-hover);
+  background: var(--bg-surface-hover);
+}
+
+.pi-session-item:hover .pi-session-title,
+.pi-session-item[data-menu-open="true"] .pi-session-title {
+  color: var(--text-primary);
+}
+
+.pi-session-item[data-active="true"] {
+  --session-item-bg: var(--session-active-bg);
+  background: var(--session-active-bg);
+  box-shadow: inset 0 0 0 1px var(--session-active-border), var(--session-active-shadow);
+}
+
+.pi-session-item[data-active="true"]:hover,
+.pi-session-item[data-active="true"][data-menu-open="true"] {
+  --session-item-bg: var(--session-active-hover-bg);
+  background: var(--session-active-hover-bg);
+}
+
+.pi-session-title {
+  color: var(--text-secondary);
+  font-weight: 400;
+  transition: color 120ms ease;
+}
+
+.pi-session-item[data-active="true"] .pi-session-title {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pi-session-meta {
+  visibility: visible;
+}
+
+.pi-session-item:hover .pi-session-meta,
+.pi-session-item[data-menu-open="true"] .pi-session-meta {
+  visibility: hidden;
+}
+
+.pi-session-actions {
+  visibility: hidden;
+  pointer-events: none;
+  background: var(--session-item-bg);
+  box-shadow: -10px 0 10px var(--session-item-bg);
+}
+
+.pi-session-item:hover .pi-session-actions,
+.pi-session-item[data-menu-open="true"] .pi-session-actions {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.pi-drop-section {
+  border-radius: 10px;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.pi-drop-section[data-drop-over="true"] {
+  background: var(--session-active-bg);
+  box-shadow: inset 0 0 0 1px var(--session-running-dot);
+}
+
+/* ==========================================================================
+   Composer Input — Requirement 11:
+   Zero focus border/outline, 1-line placeholder, 1-line min, 8-line max + scroll,
+   strictly no horizontal scrollbar at any zoom level
+   ========================================================================== */
+
+.pi-composer-textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  resize: none;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: var(--composer-line-height);
+  min-height: var(--composer-line-height);
+  max-height: calc(var(--composer-line-height) * 8);
+  padding: 0;
+  margin: 0;
+  overflow-x: hidden !important;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  caret-color: var(--text-primary);
+}
+
+.pi-composer-textarea:focus,
+.pi-composer-textarea:focus-visible {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.pi-composer-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* Refined recessed form inputs — hide native browser number spinners */
+.pi-field-input {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--border-medium);
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.pi-field-input:hover {
+  border-color: var(--border-strong);
+}
+
+.pi-field-input:focus {
+  border-color: var(--text-tertiary);
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Circular composer primary/secondary buttons — exact equal size (32x32) */
+.pi-circle-btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 100ms ease, opacity 140ms ease;
+  border: 1px solid transparent;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.pi-circle-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.pi-circle-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ==========================================================================
+   Markdown Typography (Assistant Responses)
+   ========================================================================== */
+
+.pi-markdown {
+  color: var(--text-primary);
+  font-size: 14.5px;
+  line-height: 1.7;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* Compact muted markdown styling for collapsible reasoning/thinking blocks */
+.pi-markdown-thinking {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.62;
+}
+
+.pi-markdown-thinking h1,
+.pi-markdown-thinking h2,
+.pi-markdown-thinking h3,
+.pi-markdown-thinking h4 {
+  color: var(--text-secondary);
+  font-size: 1em;
+  font-weight: 600;
+  margin: 0.75em 0 0.35em;
+}
+
+.pi-markdown-thinking p {
+  margin: 0.45em 0;
+}
+
+.pi-markdown-thinking ul,
+.pi-markdown-thinking ol {
+  margin: 0.4em 0;
+  padding-left: 1.3em;
+}
+
+.pi-markdown-thinking code:not(pre code) {
+  font-size: 0.88em;
+  color: var(--text-secondary);
+}
+
+.pi-markdown-thinking .pi-codeblock {
+  margin: 0.55em 0;
+}
+
+.pi-markdown-thinking .pi-codeblock pre {
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+
+/* Ultra-compact markdown styling for sidebar hover summary ("最新进展") */
+.pi-markdown-summary {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.pi-markdown-summary p {
+  margin: 0.25em 0;
+}
+
+.pi-markdown-summary h1,
+.pi-markdown-summary h2,
+.pi-markdown-summary h3,
+.pi-markdown-summary h4 {
+  color: var(--text-primary);
+  font-size: 1em;
+  font-weight: 600;
+  margin: 0.3em 0 0.15em;
+}
+
+.pi-markdown-summary ul,
+.pi-markdown-summary ol {
+  margin: 0.2em 0;
+  padding-left: 1.25em;
+}
+
+.pi-markdown-summary li {
+  margin: 0.1em 0;
+}
+
+.pi-markdown-summary code:not(pre code) {
+  font-size: 0.9em;
+  padding: 0.05em 0.3em;
+  border-radius: 4px;
+}
+
+.pi-markdown-summary .pi-codeblock {
+  margin: 0.3em 0;
+  border-radius: 6px;
+}
+
+.pi-markdown-summary .pi-codeblock-head {
+  display: none;
+}
+
+.pi-markdown-summary .pi-codeblock pre {
+  padding: 5px 7px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+/* Compact markdown typography inside user prompt bubbles */
+.pi-markdown-user {
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.pi-markdown-user p {
+  margin: 0.45em 0;
+}
+
+.pi-markdown-user h1,
+.pi-markdown-user h2,
+.pi-markdown-user h3,
+.pi-markdown-user h4 {
+  margin: 0.7em 0 0.35em;
+}
+
+.pi-markdown-user h1 { font-size: 1.2em; }
+.pi-markdown-user h2 { font-size: 1.1em; }
+.pi-markdown-user h3 { font-size: 1.02em; }
+
+.pi-markdown-user ul,
+.pi-markdown-user ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+
+.pi-markdown-user li {
+  margin: 0.15em 0;
+}
+
+.pi-markdown-user blockquote {
+  margin: 0.45em 0;
+}
+
+.pi-markdown-user .pi-codeblock {
+  margin: 0.55em 0;
+}
+
+.pi-markdown-user table {
+  margin: 0.5em 0;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.pi-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.pi-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.pi-markdown-thinking,
+.pi-markdown-thinking h1,
+.pi-markdown-thinking h2,
+.pi-markdown-thinking h3,
+.pi-markdown-thinking h4,
+.pi-markdown-thinking p,
+.pi-markdown-thinking li,
+.pi-markdown-thinking blockquote {
+  color: var(--text-tertiary);
+}
+
+.pi-markdown-thinking p {
+  margin: 0.35em 0;
+}
+
+.pi-markdown-thinking h1,
+.pi-markdown-thinking h2,
+.pi-markdown-thinking h3,
+.pi-markdown-thinking h4 {
+  font-size: 1em;
+  margin: 0.55em 0 0.25em;
+}
+
+.pi-markdown p {
+  margin: 0.7em 0;
+}
+
+.pi-markdown h1,
+.pi-markdown h2,
+.pi-markdown h3,
+.pi-markdown h4 {
+  color: var(--text-primary);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+  margin: 1.25em 0 0.5em;
+}
+
+.pi-markdown h1 { font-size: 1.32em; }
+.pi-markdown h2 { font-size: 1.16em; }
+.pi-markdown h3 { font-size: 1.04em; }
+
+.pi-markdown ul,
+.pi-markdown ol {
+  margin: 0.65em 0;
+  padding-left: 1.45em;
+}
+
+.pi-markdown ul { list-style: disc; }
+.pi-markdown ol { list-style: decimal; }
+
+.pi-markdown li {
+  margin: 0.25em 0;
+}
+
+.pi-markdown li > p {
+  margin: 0.25em 0;
+}
+
+.pi-markdown a {
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 140ms ease;
+}
+
+.pi-markdown a:hover {
+  text-decoration-color: var(--text-primary);
+}
+
+.pi-markdown blockquote {
+  margin: 0.8em 0;
+  padding: 0.2em 0 0.2em 1em;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.pi-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.25em 0;
+}
+
+.pi-markdown code:not(pre code) {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 0.14em 0.38em;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.pi-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 13px;
+}
+
+.pi-markdown th,
+.pi-markdown td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pi-markdown th {
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-medium);
+}
+
+/* Code blocks */
+.pi-codeblock {
+  margin: 0.9em 0;
+  border-radius: 10px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.pi-codeblock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.pi-codeblock-lang {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-transform: lowercase;
+}
+
+.pi-codeblock-copy {
+  background: transparent;
+  border: none;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-family: var(--font-sans);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.pi-codeblock-copy:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+}
+
+.pi-codeblock pre {
+  margin: 0;
+  padding: 12px 14px;
+  max-height: 440px;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.pi-codeblock pre::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+  height: 6px;
+}
+
+.pi-codeblock pre::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pi-codeblock pre::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 9999px;
+}
+
+.pi-codeblock pre::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+.pi-codeblock pre::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.pi-codeblock pre code {
+  background: transparent;
+  padding: 0;
+  border: none;
+}
+
+/* Highlight.js restrained minimalist palette */
+.hljs-comment,
+.hljs-quote { color: var(--text-tertiary); font-style: italic; }
+.hljs-keyword,
+.hljs-selector-tag { color: #c792ea; }
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp { color: #9ccc65; }
+.hljs-number,
+.hljs-literal,
+.hljs-boolean { color: #e5a95c; }
+.hljs-title,
+.hljs-section,
+.hljs-function .hljs-title { color: #82aaff; }
+.hljs-type,
+.hljs-built_in,
+.hljs-class .hljs-title { color: #ffcb6b; }
+.hljs-attr,
+.hljs-variable,
+.hljs-property { color: #89ddff; }
+
+[data-theme="light"] .hljs-keyword,
+[data-theme="light"] .hljs-selector-tag { color: #7c3aed; }
+[data-theme="light"] .hljs-string,
+[data-theme="light"] .hljs-doctag { color: #2f7d47; }
+[data-theme="light"] .hljs-number,
+[data-theme="light"] .hljs-literal { color: #b45309; }
+[data-theme="light"] .hljs-title,
+[data-theme="light"] .hljs-section { color: #1d4ed8; }
+[data-theme="light"] .hljs-type,
+[data-theme="light"] .hljs-built_in { color: #9a3412; }
+[data-theme="light"] .hljs-attr,
+[data-theme="light"] .hljs-variable { color: #0369a1; }
+
+/* Chat text loading shimmer — exact tile-periodic left-to-right light sweep (zero loop jump)
+ * With background-size: 300% (T = 3W), CSS offset(P%) = (W - 3W) * P% = -2W * P%.
+ * Sweeping P from 150% -> 0% moves offset from -3W -> 0 (exact 1 tile period, pixel-identical wrap).
+ */
+@keyframes pi-text-shimmer {
+  0% {
+    background-position: 150% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+
+.pi-text-shimmer {
+  display: inline-block;
+  color: transparent;
+  background-image: linear-gradient(
+    105deg,
+    var(--shimmer-base) 0%,
+    var(--shimmer-base) 37%,
+    var(--shimmer-mid) 44%,
+    var(--shimmer-highlight) 50%,
+    var(--shimmer-mid) 56%,
+    var(--shimmer-base) 63%,
+    var(--shimmer-base) 100%
+  );
+  background-size: 300% 100%;
+  background-repeat: repeat-x;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: pi-text-shimmer 2.1s linear infinite;
+  will-change: background-position;
+}
+
+.pi-text-shimmer-strong {
+  display: inline-block;
+  color: transparent;
+  background-image: linear-gradient(
+    105deg,
+    var(--shimmer-strong-base) 0%,
+    var(--shimmer-strong-base) 37%,
+    var(--shimmer-strong-mid) 44%,
+    var(--shimmer-strong-highlight) 50%,
+    var(--shimmer-strong-mid) 56%,
+    var(--shimmer-strong-base) 63%,
+    var(--shimmer-strong-base) 100%
+  );
+  background-size: 300% 100%;
+  background-repeat: repeat-x;
+  -webkit-background-clip: text;
+  background-clip: text;
+  animation: pi-text-shimmer 2s linear infinite;
+  will-change: background-position;
+}
+
+/* Bespoke sidebar session running indicator — 2x2 micro matrix diagonal wave (N4) */
+@keyframes pi-matrix-cell {
+  0%, 100% {
+    opacity: 0.16;
+    transform: scale(0.86);
+  }
+  45% {
+    opacity: 0.92;
+    transform: scale(1);
+  }
+}
+
+.pi-session-loader {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 3.5px);
+  gap: 2px;
+  align-items: center;
+  justify-items: center;
+  flex-shrink: 0;
+}
+
+.pi-session-loader span {
+  display: block;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 1px;
+  background: var(--text-primary);
+  transform-origin: center;
+  animation: pi-matrix-cell 1.35s ease-in-out infinite;
+}
+
+.pi-session-loader span:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.pi-session-loader span:nth-child(2),
+.pi-session-loader span:nth-child(3) {
+  animation-delay: 0.22s;
+}
+
+.pi-session-loader span:nth-child(4) {
+  animation-delay: 0.44s;
+}
+
+.pi-session-loader-sm {
+  grid-template-columns: repeat(2, 3px);
+  gap: 1.5px;
+}
+
+.pi-session-loader-sm span {
+  width: 3px;
+  height: 3px;
+  border-radius: 0.75px;
+}
+
+/* ==========================================================================
+   Animated pi wordmark — construction intro + loading light sweep
+   ========================================================================== */
+
+@keyframes pi-logo-grow-down {
+  from { transform: scaleY(0); opacity: 0.2; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes pi-logo-grow-up {
+  from { transform: scaleY(0); opacity: 0.2; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes pi-logo-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes pi-logo-drop {
+  0% { transform: translateY(-7px) scaleX(0.35); opacity: 0; }
+  60% { opacity: 1; }
+  100% { transform: translateY(0) scaleX(1); opacity: 1; }
+}
+
+@keyframes pi-logo-rule-in {
+  from { transform: translateY(-1px) scaleY(0); opacity: 0; }
+  to { transform: translateY(-1px) scaleY(1); opacity: 0.9; }
+}
+
+@keyframes pi-logo-sub-in {
+  from {
+    opacity: 0;
+    letter-spacing: calc(var(--pi-logo-sub-track, 0.3em) + 0.28em);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    letter-spacing: var(--pi-logo-sub-track, 0.3em);
+    filter: blur(0);
+  }
+}
+
+@keyframes pi-logo-beam-breathe {
+  0%, 100% { opacity: 1; transform: scaleX(1); }
+  50% { opacity: 0.55; transform: scaleX(0.82); }
+}
+
+.pi-logo-anim .pi-logo-stem,
+.pi-logo-anim .pi-logo-pillar,
+.pi-logo-anim .pi-logo-beam,
+.pi-logo-anim .pi-logo-beam-breathe {
+  transform-box: fill-box;
+}
+
+.pi-logo-intro .pi-logo-base .pi-logo-stem {
+  transform-origin: 50% 0%;
+  animation: pi-logo-grow-down 520ms cubic-bezier(0.22, 0.9, 0.24, 1) both;
+}
+
+.pi-logo-intro .pi-logo-base .pi-logo-arc {
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+  animation: pi-logo-draw 640ms cubic-bezier(0.65, 0, 0.35, 1) 200ms forwards;
+}
+
+.pi-logo-intro .pi-logo-base .pi-logo-pillar {
+  transform-origin: 50% 100%;
+  animation: pi-logo-grow-up 480ms cubic-bezier(0.22, 0.9, 0.24, 1) 360ms both;
+}
+
+.pi-logo-intro .pi-logo-base .pi-logo-beam {
+  transform-origin: 50% 50%;
+  animation: pi-logo-drop 560ms cubic-bezier(0.34, 1.5, 0.64, 1) 600ms both;
+}
+
+.pi-logo-intro .pi-logo-rule {
+  transform-origin: 50% 50%;
+  animation: pi-logo-rule-in 380ms cubic-bezier(0.22, 0.9, 0.24, 1) 760ms both;
+}
+
+.pi-logo-intro .pi-logo-sub {
+  animation: pi-logo-sub-in 640ms cubic-bezier(0.22, 0.9, 0.24, 1) 780ms both;
+}
+
+/* Loading loop: glyphs dim slightly while a soft light band sweeps across them */
+.pi-logo-anim .pi-logo-base {
+  transition: opacity 420ms ease;
+}
+
+.pi-logo-loading .pi-logo-base {
+  opacity: 0.42;
+}
+
+.pi-logo-sweep {
+  animation: pi-logo-fade-in 420ms ease both;
+}
+
+@keyframes pi-logo-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.pi-logo-loading .pi-logo-base .pi-logo-beam-breathe {
+  transform-origin: 50% 50%;
+  animation: pi-logo-beam-breathe 2.4s ease-in-out infinite;
+}
+
+/* Full-window boot splash */
+.pi-boot-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-canvas);
+  transition: opacity 420ms ease, filter 420ms ease;
+}
+
+.pi-boot-splash[data-exiting="true"] {
+  opacity: 0;
+  filter: blur(4px);
+  pointer-events: none;
+}
+
+.pi-boot-splash-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: transform 420ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.pi-boot-splash[data-exiting="true"] .pi-boot-splash-inner {
+  transform: scale(0.965);
+}
+
+.pi-boot-splash-status {
+  margin-top: 22px;
+  height: 18px;
+  font-size: 12px;
+  animation: pi-logo-fade-in 520ms ease 900ms both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-logo-anim *,
+  .pi-boot-splash,
+  .pi-boot-splash *,
+  .pi-text-shimmer,
+  .pi-text-shimmer-strong,
+  .pi-session-loader span,
+  .pi-collapsible,
+  .pi-context-menu {
+    animation: none !important;
+    transition: none !important;
+  }
+  .pi-text-shimmer,
+  .pi-text-shimmer-strong {
+    color: var(--text-tertiary);
+    background: none;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

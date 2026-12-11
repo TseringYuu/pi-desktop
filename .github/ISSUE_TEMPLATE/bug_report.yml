@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug or compatibility issue in pi desktop
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thanks for reporting an issue! Remember that `pi desktop` wraps your local **Pi CLI** (`@earendil-works/pi-coding-agent`).
+        If the issue also happens when running `pi` directly in the terminal, please report it upstream at https://github.com/earendil-works/pi.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clearly describe what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open pi desktop...
+        2. Click / run...
+        3. Observe...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Environment
+      placeholder: "macOS 15.x · pi desktop 1.9.1 · pi CLI 1.9.1"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics / RPC Logs (Optional)
+      description: Attach sanitized output from `/bug` or RPC Wire Inspector (`⌘⇧D`). Never include API keys or tokens.

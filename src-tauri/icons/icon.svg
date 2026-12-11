@@ -1,0 +1,33 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="512" y1="90" x2="512" y2="934" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#232730"/>
+      <stop offset="48%" stop-color="#13161C"/>
+      <stop offset="100%" stop-color="#090B0E"/>
+    </linearGradient>
+    <radialGradient id="zenith" cx="512" cy="180" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8CBCF6" stop-opacity="0.12"/>
+      <stop offset="55%" stop-color="#3272E8" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="250" y1="260" x2="780" y2="780" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#E5E9F0"/>
+      <stop offset="100%" stop-color="#B9C2D0"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="600" y1="290" x2="760" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E8F3FF"/>
+      <stop offset="100%" stop-color="#8CBCF6"/>
+    </linearGradient>
+  </defs>
+  <rect x="90" y="90" width="844" height="844" rx="190" fill="url(#bg)"/>
+  <rect x="90" y="90" width="844" height="844" rx="190" fill="url(#zenith)"/>
+  <rect x="92" y="92" width="840" height="840" rx="188" stroke="white" stroke-opacity="0.14" stroke-width="4"/>
+  <!-- Abstract open-stencil p + i matching in-app Logo.tsx -->
+  <g transform="translate(202, 232) scale(13.5)">
+    <rect x="3" y="9.5" width="3.2" height="24" rx="0.6" fill="url(#ink)"/>
+    <path d="M10.4 10.75H14.2C19.25 10.75 22.9 14.05 22.9 18.75C22.9 23.45 19.25 26.75 14.2 26.75H10.4" stroke="url(#ink)" stroke-width="3.2" stroke-linecap="butt"/>
+    <rect x="31.2" y="10.2" width="3.2" height="18.1" rx="0.6" fill="url(#ink)"/>
+    <rect x="29.4" y="3.6" width="6.8" height="2.4" rx="1.2" fill="url(#bar)"/>
+  </g>
+</svg>
