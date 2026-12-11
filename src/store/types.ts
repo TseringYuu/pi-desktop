@@ -1,0 +1,299 @@
+import type {
+  AgentMessage,
+  AssistantMessage,
+  ForkMessageCandidate,
+  PiModel,
+  QueueMode,
+  RpcCommand,
+  RpcExtensionUIRequest,
+  RpcExtensionUIResponse,
+  RpcSessionState,
+  RpcSlashCommand,
+  SessionStats,
+  SessionTreeNode,
+  ThinkingLevel,
+} from "../protocol/pi-rpc";
+import type {
+  ActiveToolExecution,
+  LiveBashExecution,
+  RetryNotice,
+  SessionRuntimeSlice,
+} from "../lib/session-runtime";
+import type {
+  ConfiguredProviderInfo,
+  DesktopUpdateStatus,
+  PiInstallation,
+  PiUpdateStatus,
+  PiUpgradeLogEvent,
+  PiUpgradeResult,
+  PiUpgradeTarget,
+  RpcProcessInfo,
+  RpcRawLogEntry,
+  SessionSummary,
+  SettingsBundle,
+  TrustStatus,
+} from "../lib/tauri";
+import type { LocaleSetting, ResolvedLocale } from "../i18n/core";
+import type { ThemeSetting } from "./preferences";
+
+export type ExtensionsTab = "mcp" | "skills" | "packages" | "prompts" | "desktop";
+
+export type ActiveModal =
+  | null
+  | { type: "settings" }
+  | { type: "tree" }
+  | { type: "session" }
+  | { type: "scoped-models" }
+  | {
+      type: "auth";
+      initialProvider?: string;
+      mode?: "overview" | "login" | "logout" | "custom";
+    }
+  | { type: "fork" }
+  | { type: "hotkeys" }
+  | { type: "changelog" }
+  | { type: "bug"; initialDescription?: string }
+  | { type: "trust" }
+  | { type: "resume" }
+  | { type: "extensions"; tab?: ExtensionsTab };
+
+export type TaggedExtensionUIRequest = RpcExtensionUIRequest & {
+  runtimeId: number;
+};
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastNotice {
+  id: string;
+  message: string;
+  level: "info" | "warning" | "error" | "success";
+  createdAt: number;
+  action?: ToastAction;
+}
+
+export interface ExtensionWidget {
+  key: string;
+  lines: string[];
+  placement: "aboveEditor" | "belowEditor";
+}
+
+export interface ComposerAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  data: string; // base64
+}
+
+export interface BackgroundSessionRuntime extends SessionRuntimeSlice {
+  runtimeId: number;
+  processInfo: RpcProcessInfo;
+  cwd: string;
+  trustStatus: TrustStatus | null;
+  sessionStats: SessionStats | null;
+  availableModels: PiModel[];
+  availableThinkingLevels: ThinkingLevel[];
+  dynamicCommands: RpcSlashCommand[];
+  extensionStatuses: Record<string, string>;
+  extensionWidgets: Record<string, ExtensionWidget>;
+  composerText: string;
+  composerAttachments: ComposerAttachment[];
+}
+
+export interface UpdateSlice {
+  piUpdateStatus: PiUpdateStatus | null;
+  piUpdateChecking: boolean;
+  piUpgrading: boolean;
+  piUpgradeTarget: PiUpgradeTarget | null;
+  piUpgradeLogs: PiUpgradeLogEvent[];
+  piUpgradeResult: PiUpgradeResult | null;
+  piUpgradeNeedsReload: boolean;
+  piUpdatePillDismissed: boolean;
+  desktopUpdateStatus: DesktopUpdateStatus | null;
+  desktopUpdateChecking: boolean;
+  checkPiUpdate: (options?: { silent?: boolean }) => Promise<PiUpdateStatus | null>;
+  checkDesktopUpdate: (options?: {
+    silent?: boolean;
+  }) => Promise<DesktopUpdateStatus | null>;
+  upgradePiCli: (target?: PiUpgradeTarget) => Promise<PiUpgradeResult | null>;
+  dismissPiUpdatePill: () => void;
+  clearPiUpgradeLogs: () => void;
+}
+
+export interface UiSlice {
+  sidebarFilterByWorkspace: boolean;
+  sidebarOpen: boolean;
+  themeSetting: ThemeSetting;
+  theme: "dark" | "light";
+  localeSetting: LocaleSetting;
+  locale: ResolvedLocale;
+  uiZoom: number;
+  zoomHudVisible: boolean;
+  toolsExpanded: boolean;
+  thinkingVisible: boolean;
+  scrollToBottomNonce: number;
+  activeModal: ActiveModal;
+  transcriptSearchOpen: boolean;
+  transcriptSearchQuery: string;
+  rpcInspectorOpen: boolean;
+  toasts: ToastNotice[];
+  requestScrollToBottom: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarFilterByWorkspace: (val: boolean) => void;
+  setActiveModal: (modal: ActiveModal) => void;
+  setLocale: (setting: LocaleSetting) => void;
+  setThemeSetting: (setting: ThemeSetting) => void;
+  syncSystemTheme: () => void;
+  setUiZoom: (factor: number, showHud?: boolean) => Promise<void>;
+  zoomIn: () => Promise<void>;
+  zoomOut: () => Promise<void>;
+  resetZoom: () => Promise<void>;
+  toggleToolsExpanded: () => void;
+  toggleThinkingVisible: () => void;
+  setTranscriptSearchOpen: (open: boolean) => void;
+  setTranscriptSearchQuery: (q: string) => void;
+  setRpcInspectorOpen: (open: boolean) => void;
+  pushToast: (
+    message: string,
+    level?: ToastNotice["level"],
+    action?: ToastAction
+  ) => void;
+  dismissToast: (id: string) => void;
+}
+
+export interface PiDesktopStore extends UpdateSlice, UiSlice {
+  // Boot & process state
+  initialized: boolean;
+  connecting: boolean;
+  connectionError: string | null;
+  installation: PiInstallation | null;
+  activeRuntimeId: number | null;
+  processInfo: RpcProcessInfo | null;
+  backgroundSessions: Record<number, BackgroundSessionRuntime>;
+
+  // Workspace & trust
+  cwd: string;
+  knownWorkspaces: string[];
+  trustStatus: TrustStatus | null;
+
+  // Pi session state
+  sessionState: RpcSessionState | null;
+  sessionStats: SessionStats | null;
+  messages: AgentMessage[];
+  streamingAssistant: AssistantMessage | null;
+  activeTools: Record<string, ActiveToolExecution>;
+  liveBash: LiveBashExecution | null;
+  steeringQueue: string[];
+  followUpQueue: string[];
+  retryNotice: RetryNotice | null;
+  compactionReason: string | null;
+
+  // Models, thinking, commands
+  availableModels: PiModel[];
+  availableThinkingLevels: ThinkingLevel[];
+  dynamicCommands: RpcSlashCommand[];
+
+  // Sessions sidebar & configured providers
+  sessions: SessionSummary[];
+  providers: ConfiguredProviderInfo[];
+  providersLoading: boolean;
+
+  // Settings & preferences
+  settings: SettingsBundle | null;
+  keybindings: Record<string, unknown>;
+  autoRetryEnabled: boolean;
+
+  // Composer state
+  composerText: string;
+  composerAttachments: ComposerAttachment[];
+  promptHistory: string[];
+
+  // Extension UI subprotocol
+  extensionDialogs: TaggedExtensionUIRequest[];
+  extensionStatuses: Record<string, string>;
+  extensionWidgets: Record<string, ExtensionWidget>;
+
+  // Inspector & session navigation modals data
+  rawLogs: RpcRawLogEntry[];
+  forkCandidates: ForkMessageCandidate[];
+  treeData: { tree: SessionTreeNode[]; leafId: string | null } | null;
+
+  // Core actions
+  bootstrap: () => Promise<void>;
+  sendRpc: <T = unknown>(
+    command: RpcCommand,
+    timeoutMs?: number,
+    targetRuntimeId?: number | null
+  ) => Promise<T>;
+  syncSessionFromRpc: (targetRuntimeId?: number | null) => Promise<void>;
+  refreshSessions: () => Promise<void>;
+  refreshProviders: (fetchQuota?: boolean) => Promise<void>;
+  refreshSettings: () => Promise<void>;
+  refreshKeybindings: (options?: { forceWarn?: boolean }) => Promise<void>;
+
+  // Workspace & session navigation
+  switchWorkspace: (newCwd: string, openRecent?: boolean) => Promise<void>;
+  removeKnownWorkspace: (workspacePath: string) => void;
+  startNewSession: () => Promise<void>;
+  openSession: (session: SessionSummary) => Promise<void>;
+  deleteSession: (sessionPath: string) => Promise<void>;
+  renameSession: (sessionPath: string, newName: string) => Promise<void>;
+  importSessionFile: (path: string) => Promise<void>;
+  reloadRuntime: (options?: { silentToast?: boolean }) => Promise<void>;
+
+  // Prompting & execution
+  setComposerText: (text: string) => void;
+  addComposerAttachments: (items: ComposerAttachment[]) => void;
+  removeComposerAttachment: (id: string) => void;
+  submitInput: (
+    overrideText?: string,
+    mode?: "default" | "followUp"
+  ) => Promise<void>;
+  runBash: (command: string, excludeFromContext: boolean) => Promise<void>;
+  abortActive: () => Promise<void>;
+  dequeueToEditor: () => Promise<void>;
+  abortRetry: () => Promise<void>;
+
+  // Model & Thinking
+  selectModel: (provider: string, modelId: string) => Promise<void>;
+  cycleModel: () => Promise<void>;
+  selectThinkingLevel: (level: ThinkingLevel) => Promise<void>;
+  cycleThinkingLevel: () => Promise<void>;
+
+  // Queue / compaction / session RPC helpers
+  setSteeringMode: (mode: QueueMode) => Promise<void>;
+  setFollowUpMode: (mode: QueueMode) => Promise<void>;
+  setAutoCompaction: (enabled: boolean) => Promise<void>;
+  setAutoRetry: (enabled: boolean) => Promise<void>;
+  runCompaction: (customInstructions?: string) => Promise<void>;
+  loadForkCandidates: () => Promise<void>;
+  forkFromEntry: (entryId: string) => Promise<void>;
+  cloneSession: () => Promise<void>;
+  loadTree: () => Promise<void>;
+  navigateTreeNode: (
+    targetId: string,
+    opts?: {
+      summarize?: boolean;
+      customInstructions?: string;
+      label?: string;
+    }
+  ) => Promise<void>;
+  setTreeNodeLabel: (targetId: string, label: string) => Promise<void>;
+  copyLastAssistant: () => Promise<void>;
+  exportSession: (targetPath?: string) => Promise<void>;
+  shareSession: () => Promise<void>;
+  writeDebugSnapshot: () => Promise<void>;
+
+  // Extension UI response
+  respondExtensionUI: (response: RpcExtensionUIResponse) => Promise<void>;
+
+  // Settings & Trust
+  updateSettings: (
+    scope: "user" | "project",
+    patch: Record<string, unknown>
+  ) => Promise<void>;
+  updateProjectTrust: (decision: boolean | null) => Promise<void>;
+  clearRawLogs: () => Promise<void>;
+}

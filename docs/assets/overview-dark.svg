@@ -1,0 +1,202 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680" role="img" aria-label="pi desktop dark interface preview">
+  <defs>
+    <linearGradient id="bgGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14181e"/>
+      <stop offset="100%" stop-color="#0d1014"/>
+    </linearGradient>
+    <filter id="windowShadow" x="-8%" y="-8%" width="116%" height="120%">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="blueGlow" x="-40%" y="-80%" width="180%" height="260%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="winClip">
+      <rect x="28" y="20" width="1064" height="632" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- Subtle presentation backdrop -->
+  <rect width="1120" height="680" rx="18" fill="url(#bgGlow)"/>
+
+  <!-- Main macOS Desktop Window -->
+  <g filter="url(#windowShadow)">
+    <rect x="28" y="20" width="1064" height="632" rx="14" fill="#121417" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
+  </g>
+
+  <g clip-path="url(#winClip)">
+    <!-- Left Sidebar -->
+    <rect x="28" y="20" width="236" height="632" fill="#0f1114"/>
+    <line x1="264" y1="20" x2="264" y2="652" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+
+    <!-- macOS Traffic Lights -->
+    <circle cx="48" cy="39" r="5.5" fill="#ff5f57"/>
+    <circle cx="67" cy="39" r="5.5" fill="#febc2e"/>
+    <circle cx="86" cy="39" r="5.5" fill="#28c840"/>
+
+    <!-- Wordmark + New Session Button -->
+    <text x="44" y="75" fill="#e8ecef" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Inter, sans-serif" font-size="16" font-weight="600" letter-spacing="-0.02em">pi</text>
+    <line x1="67" y1="63" x2="67" y2="77" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+    <text x="76" y="74" fill="#7c8591" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, sans-serif" font-size="12" letter-spacing="0.08em">desktop</text>
+    <text x="240" y="75" fill="#8b949e" font-family="-apple-system, sans-serif" font-size="18" text-anchor="middle">+</text>
+
+    <!-- Search Input -->
+    <rect x="40" y="89" width="212" height="30" rx="8" fill="#16191e" stroke="rgba(255,255,255,0.07)" stroke-width="1"/>
+    <circle cx="54" cy="104" r="4" fill="none" stroke="#626b76" stroke-width="1.4"/>
+    <line x1="57" y1="107" x2="60" y2="110" stroke="#626b76" stroke-width="1.4" stroke-linecap="round"/>
+    <text x="68" y="108" fill="#626b76" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="11.5">Search sessions…</text>
+
+    <!-- Section Header -->
+    <text x="44" y="138" fill="#68727e" font-family="-apple-system, Inter, sans-serif" font-size="10.5" font-weight="500">SESSIONS</text>
+    <text x="248" y="138" fill="#7c8591" font-family="-apple-system, Inter, sans-serif" font-size="10.5" text-anchor="end">All workspaces</text>
+
+    <!-- Pinned / Today Sessions -->
+    <text x="44" y="160" fill="#68727e" font-family="-apple-system, Inter, sans-serif" font-size="10.5">Today</text>
+
+    <!-- Active Session Row -->
+    <rect x="38" y="168" width="216" height="30" rx="8" fill="#1c2128"/>
+    <text x="50" y="187" fill="#edf1f5" font-family="-apple-system, Inter, sans-serif" font-size="12.5" font-weight="500">Strict LF JSONL framing</text>
+
+    <!-- Running Background Session Row (4-bar activity indicator) -->
+    <text x="50" y="216" fill="#a2aab4" font-family="-apple-system, Inter, sans-serif" font-size="12.5">MCP OAuth provider token</text>
+    <g transform="translate(230, 206)">
+      <rect x="0" y="5" width="2" height="6" rx="1" fill="#6ba6f8" opacity="0.5"/>
+      <rect x="3.5" y="2" width="2" height="9" rx="1" fill="#6ba6f8" opacity="0.9"/>
+      <rect x="7" y="4" width="2" height="7" rx="1" fill="#6ba6f8" opacity="0.7"/>
+      <rect x="10.5" y="6" width="2" height="5" rx="1" fill="#6ba6f8" opacity="0.4"/>
+    </g>
+
+    <text x="50" y="244" fill="#9099a4" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Add SQLite cache layer</text>
+    <text x="50" y="272" fill="#9099a4" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Refactor virtualized list</text>
+
+    <text x="44" y="304" fill="#68727e" font-family="-apple-system, Inter, sans-serif" font-size="10.5">Last 7 days</text>
+    <text x="50" y="328" fill="#828b96" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Audit keybindings parser</text>
+    <text x="50" y="356" fill="#828b96" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Upgrade to Pi CLI 1.9.1</text>
+    <text x="50" y="384" fill="#828b96" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Write desktop SDK docs</text>
+
+    <!-- Bottom Provider Quota Footer -->
+    <line x1="28" y1="538" x2="264" y2="538" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+    <text x="44" y="558" fill="#68727e" font-family="-apple-system, Inter, sans-serif" font-size="10" font-weight="600" letter-spacing="0.06em">PROVIDERS</text>
+
+    <text x="44" y="582" fill="#a2aab4" font-family="-apple-system, Inter, sans-serif" font-size="11.5">Anthropic</text>
+    <text x="248" y="582" fill="#d8dee6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" text-anchor="end">5h 92%</text>
+    <rect x="44" y="588" width="204" height="2" rx="1" fill="rgba(255,255,255,0.08)"/>
+    <rect x="44" y="588" width="188" height="2" rx="1" fill="#8fa2b8"/>
+
+    <text x="44" y="614" fill="#a2aab4" font-family="-apple-system, Inter, sans-serif" font-size="11.5">OpenAI Codex</text>
+    <text x="248" y="614" fill="#d8dee6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" text-anchor="end">7d 86%</text>
+    <rect x="44" y="620" width="204" height="2" rx="1" fill="rgba(255,255,255,0.08)"/>
+    <rect x="44" y="620" width="175" height="2" rx="1" fill="#8fa2b8"/>
+
+    <!-- Top Titlebar (Main Pane) -->
+    <rect x="264" y="20" width="828" height="40" fill="#121417"/>
+    <text x="292" y="45" fill="#9ba4af" font-family="-apple-system, Inter, sans-serif" font-size="12.5" font-weight="500">demo-repo</text>
+    <text x="366" y="45" fill="#5b6470" font-family="-apple-system, Inter, sans-serif" font-size="12">/</text>
+    <text x="378" y="45" fill="#c7cfd8" font-family="-apple-system, Inter, sans-serif" font-size="12.5">Strict LF JSONL framing</text>
+    <rect x="984" y="30" width="88" height="22" rx="11" fill="#191d23" stroke="rgba(255,255,255,0.07)"/>
+    <text x="1028" y="45" fill="#8c96a3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" text-anchor="middle">pi 1.9.1</text>
+
+    <!-- Fixed-Scale Minimap (right of sidebar) -->
+    <g transform="translate(278, 130)">
+      <rect x="0" y="0" width="24" height="198" rx="6" fill="rgba(255,255,255,0.015)"/>
+      <!-- User & Assistant proportional fixed-scale bars with 1px gap -->
+      <rect x="11" y="8" width="10" height="4" rx="2" fill="#5e6875"/>
+      <rect x="3" y="13" width="15" height="18" rx="2" fill="#323842"/>
+      <rect x="12" y="32" width="9" height="3" rx="2" fill="#5e6875"/>
+      <rect x="3" y="36" width="16" height="26" rx="2" fill="#323842"/>
+      <rect x="10" y="63" width="11" height="5" rx="2" fill="#5e6875"/>
+      <rect x="3" y="69" width="15" height="14" rx="2" fill="#323842"/>
+      <rect x="13" y="84" width="8" height="3" rx="2" fill="#5e6875"/>
+      <rect x="3" y="88" width="16" height="32" rx="2" fill="#38404c"/>
+      <rect x="11" y="121" width="10" height="4" rx="2" fill="#6b7685"/>
+      <rect x="3" y="126" width="15" height="28" rx="2" fill="#3d4654"/>
+      <rect x="12" y="155" width="9" height="4" rx="2" fill="#6b7685"/>
+      <rect x="3" y="160" width="16" height="24" rx="2" fill="#3d4654"/>
+      <!-- Live Viewport Frame -->
+      <rect x="0.5" y="114" width="23" height="74" rx="5" fill="rgba(255,255,255,0.04)" stroke="rgba(255,255,255,0.24)" stroke-width="1"/>
+    </g>
+
+    <!-- Main Transcript Column -->
+    <g transform="translate(342, 74)">
+      <!-- User Prompt Bubble (right aligned) -->
+      <rect x="242" y="8" width="452" height="52" rx="16" fill="#1b2027" stroke="rgba(255,255,255,0.07)"/>
+      <text x="260" y="31" fill="#e6eaef" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.5">Verify Pi RPC JSONL framing preserves U+2028/U+2029</text>
+      <text x="260" y="49" fill="#e6eaef" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.5">line separators and add a unit test in src-tauri/src/rpc.rs.</text>
+
+      <!-- Assistant Coalesced Turn -->
+      <!-- Folded Tool Call Group -->
+      <text x="4" y="96" fill="#6b7582" font-family="-apple-system, sans-serif" font-size="11">▸</text>
+      <text x="18" y="96" fill="#a2aab4" font-family="-apple-system, Inter, sans-serif" font-size="12.5" font-weight="500">4 tool calls</text>
+      <text x="95" y="96" fill="#6f7986" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">read ×3   edit ×1</text>
+
+      <!-- Assistant Prose -->
+      <text x="4" y="128" fill="#dde2e8" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.8">Updated the RPC stdout reader to split frames strictly on byte </text>
+      <rect x="411" y="113" width="38" height="20" rx="5" fill="#1b2028" stroke="rgba(255,255,255,0.07)"/>
+      <text x="430" y="127" fill="#c9d4e0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" text-anchor="middle">0x0A</text>
+      <text x="455" y="128" fill="#dde2e8" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.8"> (\n) and strip</text>
+      <text x="4" y="150" fill="#dde2e8" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.8">only an optional trailing CR, keeping Unicode paragraph separators intact.</text>
+
+      <!-- Code Block -->
+      <rect x="4" y="168" width="690" height="148" rx="10" fill="#0d1014" stroke="rgba(255,255,255,0.07)"/>
+      <rect x="4" y="168" width="690" height="28" rx="10" fill="#14181e"/>
+      <rect x="4" y="186" width="690" height="10" fill="#14181e"/>
+      <line x1="4" y1="196" x2="694" y2="196" stroke="rgba(255,255,255,0.06)"/>
+      <text x="16" y="186" fill="#7c8591" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">rust</text>
+      <text x="678" y="186" fill="#7c8591" font-family="-apple-system, Inter, sans-serif" font-size="11" text-anchor="end">Copy</text>
+
+      <text x="18" y="218" fill="#c678dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">pub fn</text>
+      <text x="66" y="218" fill="#61afef" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">decode_jsonl_line</text>
+      <text x="190" y="218" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">(raw: &amp;[</text>
+      <text x="248" y="218" fill="#e5c07b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">u8</text>
+      <text x="263" y="218" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">]) -&gt; String {</text>
+
+      <text x="32" y="240" fill="#c678dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">let</text>
+      <text x="58" y="240" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12"> trimmed = raw.strip_suffix(</text>
+      <text x="260" y="240" fill="#98c379" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">b"\n"</text>
+      <text x="296" y="240" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">).unwrap_or(raw);</text>
+
+      <text x="32" y="262" fill="#c678dd" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">let</text>
+      <text x="58" y="262" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12"> trimmed = trimmed.strip_suffix(</text>
+      <text x="289" y="262" fill="#98c379" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">b"\r"</text>
+      <text x="325" y="262" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">).unwrap_or(trimmed);</text>
+
+      <text x="32" y="284" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">String::from_utf8_lossy(trimmed).into_owned()</text>
+      <text x="18" y="304" fill="#abb2bf" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">}</text>
+
+      <!-- Assistant Summary Line -->
+      <text x="4" y="344" fill="#dde2e8" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.5">All 30 Rust unit tests and 36 frontend tests pass with zero warnings.</text>
+
+      <!-- Single Settled Turn Footer -->
+      <text x="4" y="374" fill="#68727e" font-family="-apple-system, Inter, sans-serif" font-size="11.5">Copy   ·   Fork   ·   just now</text>
+      <text x="694" y="374" fill="#545d68" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" text-anchor="end">claude-sonnet-4 · 14.2k tok · $0.04</text>
+    </g>
+
+    <!-- Composer Box -->
+    <g transform="translate(342, 540)">
+      <rect x="0" y="0" width="698" height="86" rx="16" fill="#171a20" stroke="rgba(255,255,255,0.09)" stroke-width="1"/>
+      <text x="18" y="30" fill="#636c77" font-family="-apple-system, BlinkMacSystemFont, Inter, sans-serif" font-size="13.5">Message Pi, /command, @file, or !bash…</text>
+
+      <!-- Left Plus Button -->
+      <circle cx="24" cy="62" r="12" fill="rgba(255,255,255,0.05)"/>
+      <text x="24" y="67" fill="#9ba4af" font-family="-apple-system, sans-serif" font-size="16" text-anchor="middle">+</text>
+
+      <!-- Right Model & Blue Energy Thinking Bar + Send Button -->
+      <text x="588" y="59" fill="#c7cfd8" font-family="-apple-system, Inter, sans-serif" font-size="12" font-weight="500" text-anchor="end">Claude Sonnet 4 ▾</text>
+      <!-- Blue Energy Segments -->
+      <g transform="translate(506, 65)">
+        <rect x="0" y="0" width="14" height="2.5" rx="1.25" fill="#9bc5ff"/>
+        <rect x="17" y="0" width="14" height="2.5" rx="1.25" fill="#6ea8ff"/>
+        <rect x="34" y="0" width="14" height="2.5" rx="1.25" fill="#468cff" filter="url(#blueGlow)"/>
+        <rect x="51" y="0" width="14" height="2.5" rx="1.25" fill="#296ff5" filter="url(#blueGlow)"/>
+        <rect x="68" y="0" width="14" height="2.5" rx="1.25" fill="rgba(255,255,255,0.12)"/>
+      </g>
+
+      <!-- Send Pill -->
+      <circle cx="672" cy="61" r="13" fill="#e6eaef"/>
+      <path d="M672 55 L672 67 M667.5 59.5 L672 55 L676.5 59.5" stroke="#121417" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+  </g>
+</svg>

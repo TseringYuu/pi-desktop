@@ -1,0 +1,7 @@
+{
+  "id": "sample-badge",
+  "name": "Sample Workspace Badge",
+  "version": "1.0.0",
+  "description": "Minimal example extension demonstrating a header slot badge and custom /wordcount command.",
+  "author": "pi desktop contributors"
+}

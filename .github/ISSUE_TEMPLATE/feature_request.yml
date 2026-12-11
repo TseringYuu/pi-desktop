@@ -1,0 +1,22 @@
+name: Feature Request
+description: Propose a desktop UX improvement or Pi CLI feature parity enhancement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        `pi desktop` aims to make Pi CLI's native capabilities easier to use without replacing or altering Pi CLI itself.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow
+      description: What Pi CLI workflow would you like to make easier on desktop?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the UX or Pi CLI parity behavior you envision.
+    validations:
+      required: true

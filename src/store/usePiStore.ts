@@ -1,0 +1,2314 @@
+import { create } from "zustand";
+import {
+  extractAssistantPlainText,
+  PI_COMPAT_VERSION,
+  type AgentMessage,
+  type AssistantMessage,
+  type BashExecutionMessage,
+  type BashResult,
+  type CompactionResult,
+  type ForkMessageCandidate,
+  type ImageContent,
+  type PiModel,
+  type PiRpcEvent,
+  type QueueMode,
+  type RpcCommand,
+  type RpcExtensionUIRequest,
+  type RpcExtensionUIResponse,
+  type RpcResponseBase,
+  type RpcSessionState,
+  type RpcSlashCommand,
+  type SessionStats,
+  type SessionTreeNode,
+  type ThinkingLevel,
+} from "../protocol/pi-rpc";
+import {
+  applyRpcEventToSlice,
+  isSessionRuntimeBusy,
+  matchesSessionIdentity,
+  type ActiveToolExecution,
+  type ApplyRpcEventResult,
+  type LiveBashExecution,
+  type RetryNotice,
+  type SessionRuntimeSlice,
+} from "../lib/session-runtime";
+import {
+  backend,
+  isTauriRuntime,
+  type SessionSummary,
+} from "../lib/tauri";
+import { translate, type MessageKey } from "../i18n/core";
+import { tryRunDesktopSlashCommand } from "../sdk/command-bridge";
+import { resolveModelFromQuery } from "../lib/model-search";
+import { compareSemver } from "../lib/semver";
+import {
+  applyDocumentLang,
+  applyDocumentTheme,
+  filterVisibleWorkspaces,
+  hasExplicitSavedThemeSetting,
+  loadHiddenWorkspaces,
+  resolveTheme,
+  saveHiddenWorkspaces,
+} from "./preferences";
+import { createUpdateSlice } from "./slices/updateSlice";
+import { createUiSlice } from "./slices/uiSlice";
+import type {
+  BackgroundSessionRuntime,
+  ExtensionsTab,
+  ExtensionWidget,
+  PiDesktopStore,
+  ToastAction,
+  ToastNotice,
+} from "./types";
+
+export type { ActiveToolExecution, LiveBashExecution, RetryNotice };
+export {
+  filterVisibleWorkspaces,
+  HIDDEN_WORKSPACES_STORAGE_KEY,
+  THEME_SETTING_STORAGE_KEY,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+  ZOOM_STORAGE_KEY,
+  type ThemeSetting,
+} from "./preferences";
+export type {
+  ActiveModal,
+  BackgroundSessionRuntime,
+  ComposerAttachment,
+  ExtensionsTab,
+  ExtensionWidget,
+  PiDesktopStore,
+  TaggedExtensionUIRequest,
+  ToastAction,
+  ToastNotice,
+} from "./types";
+
+interface PendingRpcRequest {
+  runtimeId: number;
+  commandType: RpcCommand["type"];
+  resolve: (res: RpcResponseBase) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingRequests = new Map<string, PendingRpcRequest>();
+const retireTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let reqSeq = 0;
+let navSeq = 0;
+let listenersAttached = false;
+let quotaRefreshInterval: ReturnType<typeof setInterval> | null = null;
+
+function hasInFlightWorkRequest(runtimeId: number | null): boolean {
+  if (runtimeId === null) return false;
+  for (const pending of pendingRequests.values()) {
+    if (
+      pending.runtimeId === runtimeId &&
+      (pending.commandType === "prompt" ||
+        pending.commandType === "bash" ||
+        pending.commandType === "compact")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const usePiStore = create<PiDesktopStore>((set, get) => {
+  let lastKeybindingsError: string | null = null;
+
+  const tr = (key: MessageKey, params?: Record<string, string | number>) =>
+    translate(get().locale, key, params);
+
+  const pushToast = (
+    message: string,
+    level: ToastNotice["level"] = "info",
+    action?: ToastAction
+  ) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    set((s) => ({
+      toasts: [
+        ...s.toasts.slice(-4),
+        { id, message, level, createdAt: Date.now(), action },
+      ],
+    }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, action ? 8500 : 4500);
+  };
+
+  const extractForegroundSlice = (s: PiDesktopStore): SessionRuntimeSlice => ({
+    sessionState: s.sessionState,
+    messages: s.messages,
+    streamingAssistant: s.streamingAssistant,
+    activeTools: s.activeTools,
+    liveBash: s.liveBash,
+    steeringQueue: s.steeringQueue,
+    followUpQueue: s.followUpQueue,
+    retryNotice: s.retryNotice,
+    compactionReason: s.compactionReason,
+  });
+
+  const isForegroundBusy = (): boolean => {
+    const s = get();
+    return Boolean(
+      s.activeRuntimeId !== null &&
+        s.processInfo?.running &&
+        (isSessionRuntimeBusy(extractForegroundSlice(s)) ||
+          hasInFlightWorkRequest(s.activeRuntimeId))
+    );
+  };
+
+  const findBackgroundBySession = (session: {
+    id: string;
+    path: string;
+  }): BackgroundSessionRuntime | undefined =>
+    Object.values(get().backgroundSessions).find((bg) =>
+      matchesSessionIdentity(
+        {
+          sessionId: bg.sessionState?.sessionId,
+          sessionFile: bg.sessionState?.sessionFile,
+          processSessionPath: bg.processInfo.sessionPath,
+        },
+        session
+      )
+    );
+
+  const findBackgroundByPath = (
+    sessionPath: string
+  ): BackgroundSessionRuntime | undefined =>
+    Object.values(get().backgroundSessions).find((bg) =>
+      bg.sessionState?.sessionFile
+        ? bg.sessionState.sessionFile === sessionPath
+        : bg.processInfo.sessionPath === sessionPath
+    );
+
+  const cancelRetireTimer = (runtimeId: number) => {
+    const existing = retireTimers.get(runtimeId);
+    if (existing) {
+      clearTimeout(existing);
+      retireTimers.delete(runtimeId);
+    }
+  };
+
+  const scheduleBackgroundRetire = (runtimeId: number) => {
+    cancelRetireTimer(runtimeId);
+    const timer = setTimeout(() => {
+      retireTimers.delete(runtimeId);
+      const s = get();
+      if (s.activeRuntimeId === runtimeId) return;
+      const bg = s.backgroundSessions[runtimeId];
+      if (!bg) return;
+      if (isSessionRuntimeBusy(bg) || hasInFlightWorkRequest(runtimeId)) return;
+
+      set((cur) => {
+        if (cur.activeRuntimeId === runtimeId || !cur.backgroundSessions[runtimeId]) {
+          return {};
+        }
+        const nextBg = { ...cur.backgroundSessions };
+        delete nextBg[runtimeId];
+        return { backgroundSessions: nextBg };
+      });
+
+      void backend.rpcStop(runtimeId).finally(() => {
+        void get().refreshSessions();
+      });
+    }, 500);
+    retireTimers.set(runtimeId, timer);
+  };
+
+  const parkForegroundToBackground = (): number | null => {
+    const s = get();
+    const curId = s.activeRuntimeId;
+    if (curId === null || !s.processInfo?.running) return null;
+    cancelRetireTimer(curId);
+
+    const snapshot: BackgroundSessionRuntime = {
+      runtimeId: curId,
+      processInfo: s.processInfo,
+      cwd: s.cwd,
+      trustStatus: s.trustStatus,
+      sessionState: s.sessionState,
+      sessionStats: s.sessionStats,
+      messages: s.messages,
+      streamingAssistant: s.streamingAssistant,
+      activeTools: s.activeTools,
+      liveBash: s.liveBash,
+      steeringQueue: s.steeringQueue,
+      followUpQueue: s.followUpQueue,
+      retryNotice: s.retryNotice,
+      compactionReason: s.compactionReason,
+      availableModels: s.availableModels,
+      availableThinkingLevels: s.availableThinkingLevels,
+      dynamicCommands: s.dynamicCommands,
+      extensionStatuses: s.extensionStatuses,
+      extensionWidgets: s.extensionWidgets,
+      composerText: s.composerText,
+      composerAttachments: s.composerAttachments,
+    };
+
+    set((cur) => ({
+      activeRuntimeId: null,
+      processInfo: null,
+      sessionState: null,
+      sessionStats: null,
+      messages: [],
+      streamingAssistant: null,
+      activeTools: {},
+      liveBash: null,
+      steeringQueue: [],
+      followUpQueue: [],
+      retryNotice: null,
+      compactionReason: null,
+      extensionStatuses: {},
+      extensionWidgets: {},
+      composerText: "",
+      composerAttachments: [],
+      forkCandidates: [],
+      treeData: null,
+      backgroundSessions: {
+        ...cur.backgroundSessions,
+        [curId]: snapshot,
+      },
+    }));
+    return curId;
+  };
+
+  const rejectPendingForRuntime = (runtimeId: number, reason: string) => {
+    for (const [id, pending] of pendingRequests) {
+      if (pending.runtimeId !== runtimeId) continue;
+      clearTimeout(pending.timer);
+      pending.reject(new Error(reason));
+      pendingRequests.delete(id);
+    }
+  };
+
+  const handleRpcLine = (runtimeId: number, rawLine: string) => {
+    let record: Record<string, unknown>;
+    try {
+      record = JSON.parse(rawLine) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    // 1. Command response (works for both foreground and background runtimes)
+    if (record.type === "response") {
+      const resp = record as unknown as RpcResponseBase;
+      if (resp.id && pendingRequests.has(resp.id)) {
+        const pending = pendingRequests.get(resp.id)!;
+        clearTimeout(pending.timer);
+        pendingRequests.delete(resp.id);
+        pending.resolve(resp);
+      } else if (!resp.success && resp.error) {
+        pushToast(resp.error, "error");
+      }
+      return;
+    }
+
+    // 2. Extension UI subprotocol
+    if (record.type === "extension_ui_request") {
+      const req = record as unknown as RpcExtensionUIRequest;
+      switch (req.method) {
+        case "notify":
+          pushToast(req.message, req.notifyType ?? "info");
+          break;
+        case "setStatus":
+          set((s) => {
+            if (s.activeRuntimeId === runtimeId) {
+              const next = { ...s.extensionStatuses };
+              if (!req.statusText) {
+                delete next[req.statusKey];
+              } else {
+                next[req.statusKey] = req.statusText;
+              }
+              return { extensionStatuses: next };
+            }
+            const bg = s.backgroundSessions[runtimeId];
+            if (!bg) return {};
+            const next = { ...bg.extensionStatuses };
+            if (!req.statusText) {
+              delete next[req.statusKey];
+            } else {
+              next[req.statusKey] = req.statusText;
+            }
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [runtimeId]: { ...bg, extensionStatuses: next },
+              },
+            };
+          });
+          break;
+        case "setWidget":
+          set((s) => {
+            const applyWidget = (prev: Record<string, ExtensionWidget>) => {
+              const next = { ...prev };
+              if (!req.widgetLines || req.widgetLines.length === 0) {
+                delete next[req.widgetKey];
+              } else {
+                next[req.widgetKey] = {
+                  key: req.widgetKey,
+                  lines: req.widgetLines,
+                  placement: req.widgetPlacement ?? "aboveEditor",
+                };
+              }
+              return next;
+            };
+            if (s.activeRuntimeId === runtimeId) {
+              return { extensionWidgets: applyWidget(s.extensionWidgets) };
+            }
+            const bg = s.backgroundSessions[runtimeId];
+            if (!bg) return {};
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [runtimeId]: {
+                  ...bg,
+                  extensionWidgets: applyWidget(bg.extensionWidgets),
+                },
+              },
+            };
+          });
+          break;
+        case "setTitle":
+          if (get().activeRuntimeId === runtimeId) {
+            void backend.setWindowTitle(req.title);
+          }
+          break;
+        case "set_editor_text":
+          set((s) => {
+            if (s.activeRuntimeId === runtimeId) {
+              return { composerText: req.text };
+            }
+            const bg = s.backgroundSessions[runtimeId];
+            if (!bg) return {};
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [runtimeId]: { ...bg, composerText: req.text },
+              },
+            };
+          });
+          break;
+        case "select":
+        case "confirm":
+        case "input":
+        case "editor":
+          set((s) => ({
+            extensionDialogs: [...s.extensionDialogs, { ...req, runtimeId }],
+          }));
+          break;
+      }
+      return;
+    }
+
+    // 3. Session Event Stream (routed strictly by runtimeId to foreground or background)
+    const event = record as unknown as PiRpcEvent;
+    const resultBox: {
+      outcome: ApplyRpcEventResult | null;
+      target: "foreground" | "background" | "none";
+    } = { outcome: null, target: "none" };
+
+    set((s) => {
+      if (s.activeRuntimeId === runtimeId) {
+        const res = applyRpcEventToSlice(extractForegroundSlice(s), event);
+        resultBox.outcome = res;
+        resultBox.target = "foreground";
+        return res.changed ? res.next : {};
+      }
+      const bg = s.backgroundSessions[runtimeId];
+      if (bg) {
+        const res = applyRpcEventToSlice(bg, event);
+        resultBox.outcome = res;
+        resultBox.target = "background";
+        if (!res.changed) return {};
+        return {
+          backgroundSessions: {
+            ...s.backgroundSessions,
+            [runtimeId]: { ...bg, ...res.next },
+          },
+        };
+      }
+      return {};
+    });
+
+    const outcome = resultBox.outcome;
+    if (!outcome) return;
+
+    if (outcome.agentStarted || outcome.userMessageEnded || outcome.sessionInfoChanged) {
+      void get().refreshSessions();
+    }
+
+    if (outcome.compactionError) {
+      pushToast(
+        tr("toast.compactionFailed", { error: outcome.compactionError }),
+        "error"
+      );
+    } else if (outcome.compactedTokensBefore !== undefined) {
+      pushToast(
+        tr("toast.compacted", {
+          k: Math.round(outcome.compactedTokensBefore / 1000),
+        }),
+        "info"
+      );
+      void get().syncSessionFromRpc(runtimeId);
+    }
+
+    if (outcome.retryFailed) {
+      pushToast(tr("toast.retryFailed", { error: outcome.retryFailed }), "error");
+    }
+
+    if (outcome.extensionError) {
+      pushToast(
+        tr("toast.extensionError", {
+          event: outcome.extensionError.event,
+          error: outcome.extensionError.error,
+        }),
+        "warning"
+      );
+    }
+
+    if (outcome.settled) {
+      if (resultBox.target === "foreground") {
+        void get().syncSessionFromRpc(runtimeId);
+        void get().refreshSessions();
+        void get().refreshProviders(true);
+      } else if (resultBox.target === "background") {
+        void get().refreshSessions();
+        void get().refreshProviders(true);
+        if (!isSessionRuntimeBusy(outcome.next)) {
+          scheduleBackgroundRetire(runtimeId);
+        }
+      }
+    } else if (
+      resultBox.target === "background" &&
+      event.type === "compaction_end" &&
+      !isSessionRuntimeBusy(outcome.next)
+    ) {
+      scheduleBackgroundRetire(runtimeId);
+    }
+  };
+
+  const attachListenersOnce = async () => {
+    if (listenersAttached || !isTauriRuntime()) return;
+    listenersAttached = true;
+
+    await backend.onRpcMessage((ev) => {
+      handleRpcLine(ev.runtimeId, ev.line);
+    });
+
+    await backend.onRpcRaw((entry) => {
+      set((s) => ({
+        rawLogs:
+          s.rawLogs.length >= 500
+            ? [...s.rawLogs.slice(-499), entry]
+            : [...s.rawLogs, entry],
+      }));
+    });
+
+    await backend.onRpcExit((ev) => {
+      const { runtimeId, code } = ev;
+      cancelRetireTimer(runtimeId);
+      rejectPendingForRuntime(
+        runtimeId,
+        `Pi RPC process exited (code ${code ?? "signal"})`
+      );
+      set((s) => {
+        const remainingDialogs = s.extensionDialogs.filter(
+          (d) => d.runtimeId !== runtimeId
+        );
+        if (s.activeRuntimeId === runtimeId) {
+          return {
+            activeRuntimeId: null,
+            processInfo: s.processInfo
+              ? { ...s.processInfo, running: false }
+              : null,
+            streamingAssistant: null,
+            activeTools: {},
+            liveBash: null,
+            retryNotice: null,
+            compactionReason: null,
+            sessionState: s.sessionState
+              ? { ...s.sessionState, isStreaming: false, isCompacting: false }
+              : null,
+            extensionDialogs: remainingDialogs,
+          };
+        }
+        if (s.backgroundSessions[runtimeId]) {
+          const nextBg = { ...s.backgroundSessions };
+          delete nextBg[runtimeId];
+          return {
+            backgroundSessions: nextBg,
+            extensionDialogs: remainingDialogs,
+          };
+        }
+        return remainingDialogs.length !== s.extensionDialogs.length
+          ? { extensionDialogs: remainingDialogs }
+          : {};
+      });
+      void get().refreshSessions();
+    });
+
+    await backend.onPiUpgradeLog((ev) => {
+      set((s) => ({
+        piUpgradeLogs:
+          s.piUpgradeLogs.length >= 500
+            ? [...s.piUpgradeLogs.slice(-499), ev]
+            : [...s.piUpgradeLogs, ev],
+      }));
+    });
+  };
+
+  return {
+    ...createUiSlice({ set, get, pushToast }),
+    ...createUpdateSlice({
+      set,
+      get,
+      pushToast,
+      isForegroundBusy,
+      cancelRetireTimer,
+    }),
+
+    initialized: false,
+    connecting: false,
+    connectionError: null,
+    installation: null,
+    activeRuntimeId: null,
+    processInfo: null,
+    backgroundSessions: {},
+
+    cwd: "",
+    knownWorkspaces: [],
+    trustStatus: null,
+
+    sessionState: null,
+    sessionStats: null,
+    messages: [],
+    streamingAssistant: null,
+    activeTools: {},
+    liveBash: null,
+    steeringQueue: [],
+    followUpQueue: [],
+    retryNotice: null,
+    compactionReason: null,
+
+    availableModels: [],
+    availableThinkingLevels: ["off"],
+    dynamicCommands: [],
+
+    sessions: [],
+    providers: [],
+    providersLoading: false,
+
+    settings: null,
+    keybindings: {},
+    autoRetryEnabled: true,
+
+    composerText: "",
+    composerAttachments: [],
+    promptHistory: [],
+
+    extensionDialogs: [],
+    extensionStatuses: {},
+    extensionWidgets: {},
+
+    rawLogs: [],
+    forkCandidates: [],
+    treeData: null,
+
+    sendRpc: async <T = unknown>(
+      command: RpcCommand,
+      timeoutMs = 45000,
+      targetRuntimeId?: number | null
+    ): Promise<T> => {
+      const rid = targetRuntimeId ?? get().activeRuntimeId;
+      if (rid === null) {
+        throw new Error("Pi RPC process is not running");
+      }
+      const id = command.id ?? `req-${++reqSeq}`;
+      const payload = { ...command, id };
+
+      return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRequests.delete(id);
+          reject(new Error(`RPC command '${command.type}' timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+
+        pendingRequests.set(id, {
+          runtimeId: rid,
+          commandType: command.type,
+          resolve: (res) => {
+            if (!res.success) {
+              reject(new Error(res.error || `RPC command '${command.type}' failed`));
+            } else {
+              resolve(res.data as T);
+            }
+          },
+          reject,
+          timer,
+        });
+
+        backend.rpcSend(JSON.stringify(payload), rid).catch((err) => {
+          clearTimeout(timer);
+          pendingRequests.delete(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        });
+      });
+    },
+
+    syncSessionFromRpc: async (targetRuntimeId?: number | null) => {
+      const rid = targetRuntimeId ?? get().activeRuntimeId;
+      if (rid === null) return;
+      const { sendRpc } = get();
+      try {
+        const [stateData, msgsData, levelsData, statsData, modelsData, cmdsData] =
+          await Promise.all([
+            sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid),
+            sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
+            sendRpc<{ levels: ThinkingLevel[] }>(
+              { type: "get_available_thinking_levels" },
+              45000,
+              rid
+            ),
+            sendRpc<SessionStats>({ type: "get_session_stats" }, 45000, rid),
+            sendRpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
+            sendRpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
+          ]);
+
+        const visibleCommands = (cmdsData?.commands ?? []).filter(
+          (c) => !c.name.startsWith("pi-desktop:")
+        );
+        const filteredMessages = (msgsData?.messages ?? []).filter(
+          (m) => m.role !== "system"
+        );
+        const resolvedLevels = levelsData?.levels?.length
+          ? levelsData.levels
+          : (["off"] as ThinkingLevel[]);
+
+        set((s) => {
+          if (s.activeRuntimeId === rid) {
+            return {
+              sessionState: stateData,
+              processInfo: s.processInfo
+                ? { ...s.processInfo, sessionPath: stateData.sessionFile ?? null }
+                : s.processInfo,
+              messages: filteredMessages,
+              availableThinkingLevels: resolvedLevels,
+              sessionStats: statsData,
+              availableModels: modelsData?.models ?? [],
+              dynamicCommands: visibleCommands,
+            };
+          }
+          const bg = s.backgroundSessions[rid];
+          if (bg) {
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [rid]: {
+                  ...bg,
+                  sessionState: stateData,
+                  processInfo: {
+                    ...bg.processInfo,
+                    sessionPath: stateData.sessionFile ?? null,
+                  },
+                  messages: isSessionRuntimeBusy(bg) ? bg.messages : filteredMessages,
+                  availableThinkingLevels: resolvedLevels,
+                  sessionStats: statsData,
+                  availableModels: modelsData?.models ?? [],
+                  dynamicCommands: visibleCommands,
+                },
+              },
+            };
+          }
+          return {};
+        });
+      } catch (err) {
+        if (get().activeRuntimeId === rid) {
+          pushToast(
+            `Failed syncing Pi state: ${err instanceof Error ? err.message : String(err)}`,
+            "error"
+          );
+        }
+      }
+    },
+
+    refreshSessions: async () => {
+      if (!isTauriRuntime()) return;
+      try {
+        const [allSessions, workspaces] = await Promise.all([
+          backend.listSessions(null),
+          backend.listKnownWorkspaces(),
+        ]);
+        const activeCwd = get().cwd;
+        set({
+          sessions: allSessions,
+          knownWorkspaces: filterVisibleWorkspaces(
+            workspaces,
+            loadHiddenWorkspaces(),
+            activeCwd
+          ),
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+
+    refreshProviders: async (fetchQuota = true) => {
+      if (!isTauriRuntime()) return;
+      set({ providersLoading: true });
+      try {
+        const providers = await backend.listProvidersWithQuota(fetchQuota);
+        set({ providers, providersLoading: false });
+      } catch {
+        set({ providersLoading: false });
+      }
+    },
+
+    refreshSettings: async () => {
+      if (!isTauriRuntime()) return;
+      try {
+        const cwd = get().cwd;
+        const bundle = await backend.loadSettings(cwd || null);
+
+        // Respect desktop appearance independently of Pi CLI TUI `theme` so custom CLI themes
+        // are never overwritten. Only seed once if user has never chosen a desktop theme.
+        let nextThemeSetting = get().themeSetting;
+        if (!hasExplicitSavedThemeSetting()) {
+          const cliTheme = bundle.project.theme ?? bundle.user.theme;
+          if (cliTheme === "dark" || cliTheme === "light") {
+            nextThemeSetting = cliTheme;
+          }
+        }
+        const resolved = resolveTheme(nextThemeSetting);
+        applyDocumentTheme(resolved);
+
+        const hideThinking = Boolean(
+          bundle.project.hideThinkingBlock ?? bundle.user.hideThinkingBlock ?? false
+        );
+        const retryObj = (bundle.project.retry ?? bundle.user.retry) as
+          | { enabled?: boolean }
+          | undefined;
+        const autoRetry = retryObj?.enabled !== false;
+
+        set({
+          settings: bundle,
+          themeSetting: nextThemeSetting,
+          theme: resolved,
+          thinkingVisible: !hideThinking,
+          autoRetryEnabled: autoRetry,
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+
+    refreshKeybindings: async (options?: { forceWarn?: boolean }) => {
+      if (!isTauriRuntime()) return;
+      try {
+        const res = await backend.loadKeybindings();
+        set({ keybindings: res?.bindings ?? {} });
+        if (res?.error) {
+          if (options?.forceWarn || res.error !== lastKeybindingsError) {
+            lastKeybindingsError = res.error;
+            pushToast(res.error, "warning");
+          }
+        } else {
+          lastKeybindingsError = null;
+        }
+      } catch {
+        // Non-fatal
+      }
+    },
+
+    bootstrap: async () => {
+      if (get().initialized || get().connecting) return;
+      set({ connecting: true, connectionError: null });
+
+      applyDocumentLang(get().locale);
+      applyDocumentTheme(resolveTheme(get().themeSetting));
+      if (get().uiZoom !== 1) {
+        void backend.setWebviewZoom(get().uiZoom);
+      }
+
+      if (!isTauriRuntime()) {
+        set({
+          initialized: true,
+          connecting: false,
+          connectionError: tr("chat.browserPreviewNotice"),
+        });
+        return;
+      }
+
+      try {
+        await attachListenersOnce();
+        const [install, defaultCwd, workspaces] = await Promise.all([
+          backend.detectPi(),
+          backend.getDefaultWorkspace(),
+          backend.listKnownWorkspaces(),
+        ]);
+
+        const savedCwd =
+          typeof localStorage !== "undefined"
+            ? localStorage.getItem("pi_desktop_last_cwd")
+            : null;
+        const hidden = loadHiddenWorkspaces();
+        const visibleWorkspaces = filterVisibleWorkspaces(workspaces, hidden);
+        const startCwd = savedCwd || visibleWorkspaces[0] || defaultCwd;
+
+        set({
+          installation: install,
+          cwd: startCwd,
+          knownWorkspaces: filterVisibleWorkspaces(workspaces, hidden, startCwd),
+        });
+
+        if (install.version && !install.isExactCompat) {
+          const cmp = compareSemver(install.version, PI_COMPAT_VERSION);
+          const isOlder = cmp === -1;
+          pushToast(
+            tr("toast.versionMismatch", {
+              actual: install.version,
+              compat: PI_COMPAT_VERSION,
+            }),
+            "warning",
+            isOlder
+              ? {
+                  label: tr("piUpdate.syncNow"),
+                  onClick: () => {
+                    set({ activeModal: { type: "settings" } });
+                    void get().upgradePiCli("self");
+                  },
+                }
+              : undefined
+          );
+        }
+
+        await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
+        const trust = await backend.getTrustStatus(startCwd);
+        set({ trustStatus: trust });
+
+        const proc = await backend.rpcStart({
+          cwd: startCwd,
+          continueRecent: false,
+          keepPrevious: false,
+        });
+        set({ activeRuntimeId: proc.runtimeId, processInfo: proc });
+
+        await Promise.all([
+          get().syncSessionFromRpc(proc.runtimeId),
+          get().refreshSessions(),
+          get().refreshProviders(true),
+        ]);
+
+        const rawLogs = await backend.rpcGetRawLogs();
+        set({ rawLogs, initialized: true, connecting: false });
+
+        // Non-blocking checks against Pi CLI and pi desktop GitHub Releases
+        void get().checkPiUpdate({ silent: true });
+        void get().checkDesktopUpdate({ silent: true });
+
+        if (!quotaRefreshInterval) {
+          quotaRefreshInterval = setInterval(() => {
+            void get().refreshProviders(true);
+          }, 5 * 60 * 1000);
+        }
+      } catch (err) {
+        set({
+          initialized: true,
+          connecting: false,
+          connectionError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    switchWorkspace: async (newCwd: string, openRecent = false) => {
+      if (!newCwd) return;
+      const myNav = ++navSeq;
+      const busy = isForegroundBusy();
+      const oldIdleId = busy ? null : get().activeRuntimeId;
+
+      if (busy) {
+        parkForegroundToBackground();
+      } else {
+        set((s) => ({
+          activeRuntimeId: null,
+          processInfo: null,
+          sessionState: null,
+          sessionStats: null,
+          messages: [],
+          streamingAssistant: null,
+          activeTools: {},
+          liveBash: null,
+          steeringQueue: [],
+          followUpQueue: [],
+          retryNotice: null,
+          compactionReason: null,
+          extensionStatuses: {},
+          extensionWidgets: {},
+          forkCandidates: [],
+          treeData: null,
+          extensionDialogs:
+            oldIdleId !== null
+              ? s.extensionDialogs.filter((d) => d.runtimeId !== oldIdleId)
+              : s.extensionDialogs,
+        }));
+      }
+
+      set({ connecting: true, connectionError: null });
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("pi_desktop_last_cwd", newCwd);
+        }
+        const proc = await backend.rpcStart({
+          cwd: newCwd,
+          continueRecent: openRecent,
+          keepPrevious: true,
+        });
+        if (myNav !== navSeq) {
+          void backend.rpcStop(proc.runtimeId);
+          if (oldIdleId !== null) void backend.rpcStop(oldIdleId);
+          return;
+        }
+        if (oldIdleId !== null && oldIdleId !== proc.runtimeId) {
+          void backend.rpcStop(oldIdleId);
+        }
+
+        const trust = await backend.getTrustStatus(newCwd);
+        if (myNav !== navSeq) return;
+
+        const hidden = loadHiddenWorkspaces();
+        if (hidden.delete(newCwd)) {
+          saveHiddenWorkspaces(hidden);
+        }
+
+        set((s) => ({
+          cwd: newCwd,
+          activeRuntimeId: proc.runtimeId,
+          processInfo: proc,
+          trustStatus: trust,
+          knownWorkspaces: s.knownWorkspaces.includes(newCwd)
+            ? s.knownWorkspaces
+            : [newCwd, ...s.knownWorkspaces],
+        }));
+        await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
+        await get().syncSessionFromRpc(proc.runtimeId);
+        await get().refreshSessions();
+        if (myNav === navSeq) {
+          set({ connecting: false });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (myNav === navSeq) {
+          set({ connecting: false, connectionError: msg });
+        }
+        pushToast(`Failed to switch workspace: ${msg}`, "error");
+      }
+    },
+
+    removeKnownWorkspace: (workspacePath: string) => {
+      if (!workspacePath || workspacePath === get().cwd) return;
+      const hidden = loadHiddenWorkspaces();
+      hidden.add(workspacePath);
+      saveHiddenWorkspaces(hidden);
+      set((s) => ({
+        knownWorkspaces: s.knownWorkspaces.filter((w) => w !== workspacePath),
+      }));
+    },
+
+    startNewSession: async () => {
+      const { sendRpc, processInfo, activeRuntimeId, cwd } = get();
+      try {
+        // If current session is running, park it into background and spawn a fresh runtime
+        if (isForegroundBusy()) {
+          const myNav = ++navSeq;
+          parkForegroundToBackground();
+          set({ connecting: true, connectionError: null });
+          const proc = await backend.rpcStart({
+            cwd,
+            continueRecent: false,
+            keepPrevious: true,
+          });
+          if (myNav !== navSeq) {
+            void backend.rpcStop(proc.runtimeId);
+            return;
+          }
+          set({
+            activeRuntimeId: proc.runtimeId,
+            processInfo: proc,
+          });
+          await get().syncSessionFromRpc(proc.runtimeId);
+          await get().refreshSessions();
+          if (myNav === navSeq) {
+            set({ connecting: false });
+          }
+          return;
+        }
+
+        if (!processInfo?.running || activeRuntimeId === null) {
+          await get().switchWorkspace(cwd, false);
+          return;
+        }
+        const myNav = ++navSeq;
+        const rid = activeRuntimeId;
+        const res = await sendRpc<{ cancelled: boolean }>(
+          { type: "new_session" },
+          45000,
+          rid
+        );
+        if (myNav !== navSeq) return;
+        if (res?.cancelled) {
+          pushToast(tr("toast.cancelledByExtension"), "info");
+          return;
+        }
+        set({
+          streamingAssistant: null,
+          activeTools: {},
+          liveBash: null,
+          steeringQueue: [],
+          followUpQueue: [],
+          retryNotice: null,
+          compactionReason: null,
+          treeData: null,
+          forkCandidates: [],
+        });
+        await get().syncSessionFromRpc(rid);
+        await get().refreshSessions();
+      } catch (err) {
+        set({ connecting: false });
+        pushToast(
+          `Failed starting new session: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    openSession: async (session: SessionSummary) => {
+      const current = get();
+      if (
+        current.activeRuntimeId !== null &&
+        current.processInfo?.running &&
+        matchesSessionIdentity(
+          {
+            sessionId: current.sessionState?.sessionId,
+            sessionFile: current.sessionState?.sessionFile,
+            processSessionPath: current.processInfo.sessionPath,
+          },
+          session
+        )
+      ) {
+        return;
+      }
+
+      const myNav = ++navSeq;
+      const busy = isForegroundBusy();
+
+      // Case A: Target session is already alive in backgroundSessions -> focus it instantaneously
+      const bg = findBackgroundBySession(session);
+      if (bg) {
+        cancelRetireTimer(bg.runtimeId);
+        try {
+          const oldIdleId = busy ? null : current.activeRuntimeId;
+          if (busy) {
+            parkForegroundToBackground();
+          }
+
+          const focused = await backend.rpcFocus(bg.runtimeId);
+          if (myNav !== navSeq) return;
+
+          const latestBg = get().backgroundSessions[bg.runtimeId] ?? bg;
+          if (typeof localStorage !== "undefined" && latestBg.cwd) {
+            localStorage.setItem("pi_desktop_last_cwd", latestBg.cwd);
+          }
+
+          set((s) => {
+            const nextBg = { ...s.backgroundSessions };
+            delete nextBg[bg.runtimeId];
+            return {
+              connecting: false,
+              connectionError: null,
+              activeRuntimeId: bg.runtimeId,
+              processInfo: focused,
+              cwd: latestBg.cwd,
+              trustStatus: latestBg.trustStatus,
+              sessionState: latestBg.sessionState,
+              sessionStats: latestBg.sessionStats,
+              messages: latestBg.messages,
+              streamingAssistant: latestBg.streamingAssistant,
+              activeTools: latestBg.activeTools,
+              liveBash: latestBg.liveBash,
+              steeringQueue: latestBg.steeringQueue,
+              followUpQueue: latestBg.followUpQueue,
+              retryNotice: latestBg.retryNotice,
+              compactionReason: latestBg.compactionReason,
+              availableModels: latestBg.availableModels,
+              availableThinkingLevels: latestBg.availableThinkingLevels,
+              dynamicCommands: latestBg.dynamicCommands,
+              extensionStatuses: latestBg.extensionStatuses,
+              extensionWidgets: latestBg.extensionWidgets,
+              composerText: latestBg.composerText,
+              composerAttachments: latestBg.composerAttachments,
+              forkCandidates: [],
+              treeData: null,
+              backgroundSessions: nextBg,
+            };
+          });
+
+          if (oldIdleId !== null && oldIdleId !== bg.runtimeId) {
+            void backend.rpcStop(oldIdleId);
+          }
+
+          await get().refreshSettings();
+          if (!isForegroundBusy()) {
+            await get().syncSessionFromRpc(bg.runtimeId);
+          }
+          await get().refreshSessions();
+          return;
+        } catch {
+          // Runtime settled/exited right before focus -> remove stale snapshot & open from disk
+          set((s) => {
+            if (!s.backgroundSessions[bg.runtimeId]) return {};
+            const nextBg = { ...s.backgroundSessions };
+            delete nextBg[bg.runtimeId];
+            return { backgroundSessions: nextBg };
+          });
+        }
+      }
+
+      // Case B: Target session is not currently running in background
+      try {
+        const latest = get();
+        const stillBusy = isForegroundBusy();
+
+        // Fast path: idle foreground in the same cwd -> switch in-place without spawning a new process
+        if (
+          !stillBusy &&
+          latest.activeRuntimeId !== null &&
+          latest.processInfo?.running &&
+          (!session.cwd || session.cwd === latest.cwd)
+        ) {
+          const rid = latest.activeRuntimeId;
+          const res = await get().sendRpc<{ cancelled: boolean }>(
+            {
+              type: "switch_session",
+              sessionPath: session.path,
+            },
+            45000,
+            rid
+          );
+          if (myNav !== navSeq) return;
+          if (res?.cancelled) {
+            pushToast(tr("toast.cancelledByExtension"), "info");
+            return;
+          }
+          set({
+            streamingAssistant: null,
+            activeTools: {},
+            liveBash: null,
+            steeringQueue: [],
+            followUpQueue: [],
+            retryNotice: null,
+            compactionReason: null,
+            treeData: null,
+            forkCandidates: [],
+          });
+          await get().syncSessionFromRpc(rid);
+          await get().refreshSessions();
+          return;
+        }
+
+        const targetCwd = session.cwd || latest.cwd;
+        const oldIdleId = stillBusy ? null : latest.activeRuntimeId;
+        if (stillBusy) {
+          parkForegroundToBackground();
+        } else {
+          set((s) => ({
+            activeRuntimeId: null,
+            processInfo: null,
+            sessionState: null,
+            sessionStats: null,
+            messages: [],
+            streamingAssistant: null,
+            activeTools: {},
+            liveBash: null,
+            steeringQueue: [],
+            followUpQueue: [],
+            retryNotice: null,
+            compactionReason: null,
+            extensionStatuses: {},
+            extensionWidgets: {},
+            treeData: null,
+            forkCandidates: [],
+            extensionDialogs:
+              oldIdleId !== null
+                ? s.extensionDialogs.filter((d) => d.runtimeId !== oldIdleId)
+                : s.extensionDialogs,
+          }));
+        }
+
+        set({ connecting: true, connectionError: null });
+        if (typeof localStorage !== "undefined" && targetCwd) {
+          localStorage.setItem("pi_desktop_last_cwd", targetCwd);
+        }
+
+        const proc = await backend.rpcStart({
+          cwd: targetCwd,
+          sessionPath: session.path,
+          keepPrevious: true,
+        });
+        if (myNav !== navSeq) {
+          void backend.rpcStop(proc.runtimeId);
+          if (oldIdleId !== null) void backend.rpcStop(oldIdleId);
+          return;
+        }
+        if (oldIdleId !== null && oldIdleId !== proc.runtimeId) {
+          void backend.rpcStop(oldIdleId);
+        }
+
+        const trust = await backend.getTrustStatus(targetCwd);
+        if (myNav !== navSeq) return;
+
+        const hidden = loadHiddenWorkspaces();
+        if (hidden.delete(targetCwd)) {
+          saveHiddenWorkspaces(hidden);
+        }
+
+        set((s) => ({
+          cwd: targetCwd,
+          activeRuntimeId: proc.runtimeId,
+          processInfo: proc,
+          trustStatus: trust,
+          knownWorkspaces: s.knownWorkspaces.includes(targetCwd)
+            ? s.knownWorkspaces
+            : [targetCwd, ...s.knownWorkspaces],
+        }));
+        await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
+        await get().syncSessionFromRpc(proc.runtimeId);
+        if (myNav === navSeq) {
+          set({ connecting: false });
+        }
+        await get().refreshSessions();
+      } catch (err) {
+        if (myNav === navSeq) {
+          set({ connecting: false });
+        }
+        pushToast(
+          `Failed opening session: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    deleteSession: async (sessionPath: string) => {
+      try {
+        const bg = findBackgroundByPath(sessionPath);
+        if (bg) {
+          cancelRetireTimer(bg.runtimeId);
+          set((s) => {
+            const nextBg = { ...s.backgroundSessions };
+            delete nextBg[bg.runtimeId];
+            return { backgroundSessions: nextBg };
+          });
+          await backend.rpcStop(bg.runtimeId);
+        }
+
+        const isCurrent =
+          get().sessionState?.sessionFile === sessionPath ||
+          get().processInfo?.sessionPath === sessionPath;
+
+        if (isCurrent && isForegroundBusy()) {
+          const oldId = get().activeRuntimeId;
+          set({
+            activeRuntimeId: null,
+            processInfo: null,
+            streamingAssistant: null,
+            activeTools: {},
+            liveBash: null,
+            retryNotice: null,
+            compactionReason: null,
+          });
+          if (oldId !== null) {
+            await backend.rpcStop(oldId);
+          }
+        }
+
+        await backend.deleteSession(sessionPath);
+        await get().refreshSessions();
+        if (isCurrent) {
+          await get().startNewSession();
+        }
+        pushToast(tr("toast.sessionTrashed"), "info");
+      } catch (err) {
+        pushToast(
+          `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    renameSession: async (sessionPath: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      try {
+        const bg = findBackgroundByPath(sessionPath);
+        if (get().sessionState?.sessionFile === sessionPath) {
+          await get().sendRpc({ type: "set_session_name", name: trimmed });
+        } else if (bg) {
+          await get().sendRpc(
+            { type: "set_session_name", name: trimmed },
+            45000,
+            bg.runtimeId
+          );
+        } else {
+          await backend.renameSessionOnDisk(sessionPath, trimmed);
+        }
+        await get().refreshSessions();
+        pushToast(tr("toast.sessionRenamed", { name: trimmed }), "success");
+      } catch (err) {
+        pushToast(
+          `Rename failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    importSessionFile: async (sourcePath: string) => {
+      try {
+        const imported = await backend.importSession(sourcePath);
+        await get().refreshSessions();
+        await get().openSession(imported);
+        pushToast(tr("toast.sessionImported"), "success");
+      } catch (err) {
+        pushToast(
+          `Import failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    reloadRuntime: async (options?: { silentToast?: boolean }) => {
+      const myNav = ++navSeq;
+      const { cwd, sessionState, activeRuntimeId } = get();
+      const oldId = activeRuntimeId;
+      set({ connecting: true, connectionError: null });
+      try {
+        const proc = await backend.rpcStart({
+          cwd,
+          sessionPath: sessionState?.sessionFile ?? null,
+          keepPrevious: true,
+        });
+        if (myNav !== navSeq) {
+          void backend.rpcStop(proc.runtimeId);
+          return;
+        }
+        if (oldId !== null && oldId !== proc.runtimeId) {
+          void backend.rpcStop(oldId);
+        }
+        const trust = await backend.getTrustStatus(cwd);
+        if (myNav !== navSeq) return;
+        set({
+          activeRuntimeId: proc.runtimeId,
+          processInfo: proc,
+          trustStatus: trust,
+          connecting: false,
+          piUpgradeNeedsReload: false,
+        });
+        await Promise.all([
+          get().refreshSettings(),
+          get().refreshKeybindings({ forceWarn: true }),
+        ]);
+        await get().syncSessionFromRpc(proc.runtimeId);
+        await get().refreshProviders(true);
+        if (!options?.silentToast) {
+          pushToast(tr("toast.runtimeReloaded"), "success");
+        }
+      } catch (err) {
+        if (myNav === navSeq) {
+          set({ connecting: false });
+        }
+        pushToast(
+          `Reload failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    setComposerText: (text) => set({ composerText: text }),
+
+    addComposerAttachments: (items) =>
+      set((s) => ({ composerAttachments: [...s.composerAttachments, ...items] })),
+
+    removeComposerAttachment: (id) =>
+      set((s) => ({
+        composerAttachments: s.composerAttachments.filter((a) => a.id !== id),
+      })),
+
+    submitInput: async (overrideText?: string, mode: "default" | "followUp" = "default") => {
+      const state = get();
+      const raw = overrideText ?? state.composerText;
+      const text = raw.trim();
+      const attachments = state.composerAttachments;
+
+      if (!text && attachments.length === 0) return;
+
+      // Record prompt history
+      if (text) {
+        set((s) => ({
+          promptHistory: [
+            text,
+            ...s.promptHistory.filter((h) => h !== text).slice(0, 99),
+          ],
+        }));
+      }
+
+      // 1. Direct bash execution (!cmd / !!cmd) matching Pi CLI
+      if (text.startsWith("!")) {
+        const excludeFromContext = text.startsWith("!!");
+        const command = (excludeFromContext ? text.slice(2) : text.slice(1)).trim();
+        if (command) {
+          set((s) => ({
+        composerText: "",
+        composerAttachments: [],
+        scrollToBottomNonce: s.scrollToBottomNonce + 1,
+      }));
+          await get().runBash(command, excludeFromContext);
+          return;
+        }
+      }
+
+      // 2. Built-in Pi CLI Slash Commands (exact 24-command parity)
+      if (text.startsWith("/") && mode === "default") {
+        const spaceIdx = text.indexOf(" ");
+        const cmdName = (spaceIdx === -1 ? text.slice(1) : text.slice(1, spaceIdx)).toLowerCase();
+        const arg = spaceIdx === -1 ? "" : text.slice(spaceIdx + 1).trim();
+
+        const clearComposer = () => set({ composerText: "", composerAttachments: [] });
+
+        switch (cmdName) {
+          case "settings":
+            clearComposer();
+            set({ activeModal: { type: "settings" } });
+            return;
+          case "scoped-models":
+            clearComposer();
+            set({ activeModal: { type: "scoped-models" } });
+            return;
+          case "model": {
+            clearComposer();
+            if (arg) {
+              const found = resolveModelFromQuery(state.availableModels, arg);
+              if (found) {
+                await get().selectModel(found.provider, found.id);
+              } else {
+                pushToast(tr("toast.modelNotFound", { model: arg }), "error");
+              }
+            } else {
+              window.dispatchEvent(new CustomEvent("pi-desktop:open-model-picker"));
+            }
+            return;
+          }
+          case "thinking": {
+            clearComposer();
+            if (arg) {
+              const target = arg.toLowerCase() as ThinkingLevel;
+              if (state.availableThinkingLevels.includes(target)) {
+                await get().selectThinkingLevel(target);
+              } else {
+                pushToast(
+                  tr("toast.thinkingUnsupported", {
+                    level: arg,
+                    levels: state.availableThinkingLevels.join(", "),
+                  }),
+                  "warning"
+                );
+              }
+            } else {
+              await get().cycleThinkingLevel();
+            }
+            return;
+          }
+          case "login":
+            clearComposer();
+            set({ activeModal: { type: "auth", mode: "login", initialProvider: arg || undefined } });
+            return;
+          case "logout":
+            clearComposer();
+            set({ activeModal: { type: "auth", mode: "logout" } });
+            return;
+          case "new":
+            clearComposer();
+            await get().startNewSession();
+            return;
+          case "resume":
+            clearComposer();
+            set({ activeModal: { type: "resume" } });
+            return;
+          case "name":
+            clearComposer();
+            if (arg) {
+              try {
+                await get().sendRpc({ type: "set_session_name", name: arg });
+                await get().syncSessionFromRpc();
+                await get().refreshSessions();
+                pushToast(tr("toast.sessionRenamed", { name: arg }), "success");
+              } catch (err) {
+                pushToast(err instanceof Error ? err.message : String(err), "error");
+              }
+            } else {
+              const current = get().sessionState?.sessionName;
+              pushToast(
+                current ? tr("toast.sessionCurrentName", { name: current }) : tr("toast.sessionNoName"),
+                "info"
+              );
+            }
+            return;
+          case "session":
+            clearComposer();
+            await get().syncSessionFromRpc();
+            set({ activeModal: { type: "session" } });
+            return;
+          case "tree":
+            clearComposer();
+            await get().loadTree();
+            set({ activeModal: { type: "tree" } });
+            return;
+          case "fork":
+            clearComposer();
+            await get().loadForkCandidates();
+            set({ activeModal: { type: "fork" } });
+            return;
+          case "clone":
+            clearComposer();
+            await get().cloneSession();
+            return;
+          case "compact":
+            clearComposer();
+            await get().runCompaction(arg || undefined);
+            return;
+          case "import":
+            clearComposer();
+            if (arg) {
+              await get().importSessionFile(arg);
+            } else {
+              const picked = await backend.pickJsonlFile();
+              if (picked) await get().importSessionFile(picked);
+            }
+            return;
+          case "copy":
+            clearComposer();
+            await get().copyLastAssistant();
+            return;
+          case "export":
+            clearComposer();
+            await get().exportSession(arg || undefined);
+            return;
+          case "share":
+            clearComposer();
+            await get().shareSession();
+            return;
+          case "bug":
+            clearComposer();
+            set({ activeModal: { type: "bug", initialDescription: arg || undefined } });
+            return;
+          case "trust":
+            clearComposer();
+            set({ activeModal: { type: "trust" } });
+            return;
+          case "reload":
+            clearComposer();
+            await get().reloadRuntime();
+            return;
+          case "hotkeys":
+            clearComposer();
+            set({ activeModal: { type: "hotkeys" } });
+            return;
+          case "changelog":
+            clearComposer();
+            set({ activeModal: { type: "changelog" } });
+            return;
+          case "debug":
+            clearComposer();
+            await get().writeDebugSnapshot();
+            return;
+          case "quit":
+            clearComposer();
+            await backend.rpcStop();
+            await backend.closeWindow();
+            return;
+          case "extensions":
+          case "ext": {
+            clearComposer();
+            const sub = arg.toLowerCase();
+            const tab: ExtensionsTab | undefined =
+              sub === "mcp"
+                ? "mcp"
+                : sub === "skills" || sub === "skill"
+                ? "skills"
+                : sub === "packages" || sub === "pkg" || sub === "package"
+                ? "packages"
+                : sub === "prompts" || sub === "prompt"
+                ? "prompts"
+                : sub === "desktop" || sub === "sdk"
+                ? "desktop"
+                : undefined;
+            set({ activeModal: { type: "extensions", tab } });
+            return;
+          }
+          default: {
+            // Check Pi Desktop SDK custom slash commands before forwarding to Pi RPC
+            const handledByDesktopSdk = await tryRunDesktopSlashCommand(cmdName, arg);
+            if (handledByDesktopSdk) {
+              clearComposer();
+              return;
+            }
+            // Not a built-in or desktop-SDK command -> forward through RPC prompt (handles Pi CLI extension commands like /mcp, /llama, skills /skill:*, prompt templates!)
+            break;
+          }
+        }
+      }
+
+      // 3. Send prompt / steer / follow_up via Pi RPC
+      const images: ImageContent[] | undefined =
+        attachments.length > 0
+          ? attachments.map((a) => ({
+              type: "image",
+              data: a.data,
+              mimeType: a.mimeType,
+            }))
+          : undefined;
+
+      set((s) => ({
+        composerText: "",
+        composerAttachments: [],
+        scrollToBottomNonce: s.scrollToBottomNonce + 1,
+      }));
+
+      const rid = get().activeRuntimeId;
+      try {
+        const isStreaming = Boolean(get().sessionState?.isStreaming);
+        if (mode === "followUp") {
+          await get().sendRpc(
+            {
+              type: "follow_up",
+              message: text,
+              images,
+            },
+            45000,
+            rid
+          );
+        } else if (isStreaming) {
+          await get().sendRpc(
+            {
+              type: "prompt",
+              message: text,
+              images,
+              streamingBehavior: "steer",
+            },
+            45000,
+            rid
+          );
+        } else {
+          const res = await get().sendRpc<{ disposition: string }>(
+            {
+              type: "prompt",
+              message: text,
+              images,
+            },
+            45000,
+            rid
+          );
+          if (res?.disposition === "handled") {
+            await get().syncSessionFromRpc(rid);
+          }
+        }
+      } catch (err) {
+        // Restore editor on preflight error only if still on the same runtime
+        if (get().activeRuntimeId === rid) {
+          set({ composerText: raw, composerAttachments: attachments });
+        }
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    runBash: async (command: string, excludeFromContext: boolean) => {
+      if (get().liveBash?.running) {
+        pushToast(tr("toast.bashBusy"), "warning");
+        return;
+      }
+      const rid = get().activeRuntimeId;
+      if (rid === null) {
+        pushToast("Pi RPC process is not running", "error");
+        return;
+      }
+      const id = `bash-${++reqSeq}`;
+      set((s) => ({
+        liveBash: {
+          id,
+          command,
+          output: "",
+          excludeFromContext,
+          running: true,
+        },
+        scrollToBottomNonce: s.scrollToBottomNonce + 1,
+      }));
+      try {
+        const result = await get().sendRpc<BashResult>(
+          {
+            id,
+            type: "bash",
+            command,
+            excludeFromContext,
+          },
+          600_000,
+          rid
+        );
+        const msg: BashExecutionMessage = {
+          role: "bashExecution",
+          command,
+          output: result.output,
+          exitCode: result.exitCode,
+          cancelled: result.cancelled,
+          truncated: result.truncated,
+          fullOutputPath: result.fullOutputPath,
+          fullOutputError: result.fullOutputError,
+          excludeFromContext,
+          timestamp: Date.now(),
+        };
+        let bgNowIdle = false;
+        set((s) => {
+          if (s.activeRuntimeId === rid) {
+            return {
+              liveBash: null,
+              messages: [...s.messages, msg],
+            };
+          }
+          const bg = s.backgroundSessions[rid];
+          if (bg) {
+            const updated: BackgroundSessionRuntime = {
+              ...bg,
+              liveBash: null,
+              messages: [...bg.messages, msg],
+            };
+            bgNowIdle = !isSessionRuntimeBusy(updated);
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [rid]: updated,
+              },
+            };
+          }
+          return {};
+        });
+        void get().refreshSessions();
+        if (bgNowIdle) {
+          scheduleBackgroundRetire(rid);
+        }
+      } catch (err) {
+        let bgNowIdle = false;
+        set((s) => {
+          if (s.activeRuntimeId === rid) {
+            return { liveBash: null };
+          }
+          const bg = s.backgroundSessions[rid];
+          if (bg) {
+            const updated: BackgroundSessionRuntime = {
+              ...bg,
+              liveBash: null,
+            };
+            bgNowIdle = !isSessionRuntimeBusy(updated);
+            return {
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [rid]: updated,
+              },
+            };
+          }
+          return {};
+        });
+        if (bgNowIdle) {
+          scheduleBackgroundRetire(rid);
+        }
+        pushToast(
+          `Bash error: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    abortActive: async () => {
+      const { liveBash, retryNotice, sessionState, sendRpc } = get();
+      try {
+        if (liveBash?.running) {
+          await sendRpc({ type: "abort_bash" });
+          return;
+        }
+        if (retryNotice) {
+          await sendRpc({ type: "abort_retry" });
+          set({ retryNotice: null });
+        }
+        if (sessionState?.isStreaming) {
+          // Pi RPC spec: clear_queue before abort so queued text returns to editor cleanly
+          const cleared = await sendRpc<{ steering: string[]; followUp: string[] }>({
+            type: "clear_queue",
+          });
+          const restored = [...(cleared?.steering ?? []), ...(cleared?.followUp ?? [])].join("\n");
+          if (restored && !get().composerText.trim()) {
+            set({ composerText: restored });
+          }
+          await sendRpc({ type: "abort" });
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    dequeueToEditor: async () => {
+      try {
+        const cleared = await get().sendRpc<{ steering: string[]; followUp: string[] }>({
+          type: "clear_queue",
+        });
+        const items = [...(cleared?.steering ?? []), ...(cleared?.followUp ?? [])];
+        if (items.length > 0) {
+          const existing = get().composerText;
+          const combined = existing ? `${existing}\n${items.join("\n")}` : items.join("\n");
+          set({ composerText: combined, steeringQueue: [], followUpQueue: [] });
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    abortRetry: async () => {
+      try {
+        await get().sendRpc({ type: "abort_retry" });
+        set({ retryNotice: null });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    selectModel: async (provider: string, modelId: string) => {
+      try {
+        const model = await get().sendRpc<PiModel>({
+          type: "set_model",
+          provider,
+          modelId,
+        });
+        const [levelsRes, stateRes] = await Promise.all([
+          get().sendRpc<{ levels: ThinkingLevel[] }>({
+            type: "get_available_thinking_levels",
+          }),
+          get().sendRpc<RpcSessionState>({ type: "get_state" }),
+        ]);
+        set({
+          sessionState: { ...stateRes, model },
+          availableThinkingLevels: levelsRes?.levels?.length ? levelsRes.levels : ["off"],
+        });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    cycleModel: async () => {
+      try {
+        const res = await get().sendRpc<{
+          model: PiModel;
+          thinkingLevel: ThinkingLevel;
+          isScoped: boolean;
+        } | null>({ type: "cycle_model" });
+        if (!res) {
+          pushToast(tr("toast.onlyOneModel"), "info");
+          return;
+        }
+        const levelsRes = await get().sendRpc<{ levels: ThinkingLevel[] }>({
+          type: "get_available_thinking_levels",
+        });
+        set((s) => ({
+          sessionState: s.sessionState
+            ? { ...s.sessionState, model: res.model, thinkingLevel: res.thinkingLevel }
+            : s.sessionState,
+          availableThinkingLevels: levelsRes?.levels?.length ? levelsRes.levels : ["off"],
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    selectThinkingLevel: async (level: ThinkingLevel) => {
+      try {
+        await get().sendRpc({ type: "set_thinking_level", level });
+        set((s) => ({
+          sessionState: s.sessionState
+            ? { ...s.sessionState, thinkingLevel: level }
+            : s.sessionState,
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    cycleThinkingLevel: async () => {
+      try {
+        const res = await get().sendRpc<{ level: ThinkingLevel } | null>({
+          type: "cycle_thinking_level",
+        });
+        if (!res) {
+          pushToast(tr("toast.noReasoningModel"), "info");
+          return;
+        }
+        set((s) => ({
+          sessionState: s.sessionState
+            ? { ...s.sessionState, thinkingLevel: res.level }
+            : s.sessionState,
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    setSteeringMode: async (mode: QueueMode) => {
+      try {
+        await get().sendRpc({ type: "set_steering_mode", mode });
+        set((s) => ({
+          sessionState: s.sessionState ? { ...s.sessionState, steeringMode: mode } : s.sessionState,
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    setFollowUpMode: async (mode: QueueMode) => {
+      try {
+        await get().sendRpc({ type: "set_follow_up_mode", mode });
+        set((s) => ({
+          sessionState: s.sessionState ? { ...s.sessionState, followUpMode: mode } : s.sessionState,
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    setAutoCompaction: async (enabled: boolean) => {
+      try {
+        await get().sendRpc({ type: "set_auto_compaction", enabled });
+        set((s) => ({
+          sessionState: s.sessionState
+            ? { ...s.sessionState, autoCompactionEnabled: enabled }
+            : s.sessionState,
+        }));
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    setAutoRetry: async (enabled: boolean) => {
+      try {
+        await get().sendRpc({ type: "set_auto_retry", enabled });
+        set({ autoRetryEnabled: enabled });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    runCompaction: async (customInstructions?: string) => {
+      try {
+        const res = await get().sendRpc<CompactionResult>(
+          { type: "compact", customInstructions },
+          180_000
+        );
+        await get().syncSessionFromRpc();
+        pushToast(
+          tr("toast.compacted", { k: Math.round(res.tokensBefore / 1000) }),
+          "success"
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    loadForkCandidates: async () => {
+      try {
+        const res = await get().sendRpc<{ messages: ForkMessageCandidate[] }>({
+          type: "get_fork_messages",
+        });
+        set({ forkCandidates: res?.messages ?? [] });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    forkFromEntry: async (entryId: string) => {
+      try {
+        const res = await get().sendRpc<{ text: string; cancelled: boolean }>({
+          type: "fork",
+          entryId,
+        });
+        if (res?.cancelled) {
+          pushToast(tr("toast.cancelledByExtension"), "info");
+          return;
+        }
+        set({ activeModal: null });
+        if (res?.text) {
+          set({ composerText: res.text });
+        }
+        await get().syncSessionFromRpc();
+        await get().refreshSessions();
+        pushToast(tr("toast.forked"), "success");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    cloneSession: async () => {
+      try {
+        const res = await get().sendRpc<{ cancelled: boolean }>({ type: "clone" });
+        if (res?.cancelled) {
+          pushToast(tr("toast.cancelledByExtension"), "info");
+          return;
+        }
+        await get().syncSessionFromRpc();
+        await get().refreshSessions();
+        pushToast(tr("toast.cloned"), "success");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    loadTree: async () => {
+      try {
+        const res = await get().sendRpc<{
+          tree: SessionTreeNode[];
+          leafId: string | null;
+        }>({ type: "get_tree" });
+        set({ treeData: res });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    navigateTreeNode: async (targetId, opts) => {
+      try {
+        if (get().processInfo?.bridgeLoaded) {
+          const payload = JSON.stringify({ targetId, ...opts });
+          await get().sendRpc({
+            type: "prompt",
+            message: `/pi-desktop:navigate-tree ${payload}`,
+          });
+          await get().syncSessionFromRpc();
+          await get().loadTree();
+          set({ activeModal: null });
+          pushToast(tr("toast.branchSwitched"), "success");
+        } else {
+          // Graceful pure-RPC fallback when bridge extension is disabled
+          await get().forkFromEntry(targetId);
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    setTreeNodeLabel: async (targetId: string, label: string) => {
+      try {
+        if (!get().processInfo?.bridgeLoaded) {
+          pushToast(tr("toast.bridgeRequired"), "warning");
+          return;
+        }
+        const payload = JSON.stringify({ targetId, label });
+        await get().sendRpc({
+          type: "prompt",
+          message: `/pi-desktop:set-label ${payload}`,
+        });
+        await get().loadTree();
+        pushToast(
+          label.trim() ? tr("toast.labelSaved", { label: label.trim() }) : tr("toast.labelCleared"),
+          "success"
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    copyLastAssistant: async () => {
+      try {
+        const res = await get().sendRpc<{ text: string | null }>({
+          type: "get_last_assistant_text",
+        });
+        if (res?.text) {
+          await backend.copyText(res.text);
+          pushToast(tr("toast.copiedLast"), "success");
+        } else {
+          // Fallback to local transcript search
+          const last = [...get().messages]
+            .reverse()
+            .find((m): m is AssistantMessage => m.role === "assistant");
+          const localText = last ? extractAssistantPlainText(last) : "";
+          if (localText) {
+            await backend.copyText(localText);
+            pushToast(tr("toast.copiedLast"), "success");
+          } else {
+            pushToast(tr("toast.noAssistantCopy"), "info");
+          }
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    exportSession: async (targetPath?: string) => {
+      try {
+        const state = get().sessionState;
+        const base = state?.sessionName || state?.sessionId?.slice(0, 8) || "pi-session";
+
+        let outPath = targetPath;
+        if (!outPath) {
+          const picked = await backend.pickExportPath(`${base}.html`, "html");
+          if (!picked) return;
+          outPath = picked;
+        }
+
+        if (outPath.toLowerCase().endsWith(".jsonl")) {
+          if (!state?.sessionFile) {
+            pushToast(tr("toast.sessionNotPersisted"), "warning");
+            return;
+          }
+          const saved = await backend.exportSessionJsonl(state.sessionFile, outPath);
+          pushToast(tr("toast.exportedJsonl", { path: saved }), "success");
+        } else {
+          const res = await get().sendRpc<{ path: string }>({
+            type: "export_html",
+            outputPath: outPath,
+          });
+          pushToast(tr("toast.exportedHtml", { path: res.path }), "success");
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    shareSession: async () => {
+      try {
+        const exported = await get().sendRpc<{ path: string }>({ type: "export_html" });
+        const result = await backend.shareSessionHtml(
+          exported.path,
+          get().sessionState?.sessionName
+        );
+        if (result.url) {
+          await backend.copyText(result.url);
+          pushToast(tr("toast.viewerUrlCopied", { message: result.message }), "success");
+        } else {
+          pushToast(result.message, "info");
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    writeDebugSnapshot: async () => {
+      try {
+        const s = get();
+        const snapshot = JSON.stringify(
+          {
+            timestamp: new Date().toISOString(),
+            cwd: s.cwd,
+            activeRuntimeId: s.activeRuntimeId,
+            backgroundRuntimeIds: Object.keys(s.backgroundSessions).map(Number),
+            installation: s.installation,
+            sessionState: s.sessionState,
+            sessionStats: s.sessionStats,
+            messageCount: s.messages.length,
+            recentRpcLogs: s.rawLogs.slice(-80),
+          },
+          null,
+          2
+        );
+        const path = await backend.writeDebugLog(snapshot);
+        pushToast(tr("toast.debugSaved", { path }), "success");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    respondExtensionUI: async (response: RpcExtensionUIResponse) => {
+      const targetDialog = get().extensionDialogs.find((d) => d.id === response.id);
+      set((s) => ({
+        extensionDialogs: s.extensionDialogs.filter((d) => d.id !== response.id),
+      }));
+      try {
+        await backend.rpcSend(
+          JSON.stringify(response),
+          targetDialog?.runtimeId ?? get().activeRuntimeId
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    updateSettings: async (scope, patch) => {
+      try {
+        const bundle = await backend.saveSettings(scope, get().cwd || null, patch);
+
+        const hideThinking = Boolean(
+          bundle.project.hideThinkingBlock ?? bundle.user.hideThinkingBlock ?? false
+        );
+
+        set({
+          settings: bundle,
+          thinkingVisible: !hideThinking,
+        });
+
+        // Apply live RPC setters immediately for interactive parity
+        if (patch.steeringMode === "all" || patch.steeringMode === "one-at-a-time") {
+          await get().setSteeringMode(patch.steeringMode);
+        }
+        if (patch.followUpMode === "all" || patch.followUpMode === "one-at-a-time") {
+          await get().setFollowUpMode(patch.followUpMode);
+        }
+        if (
+          patch.compaction &&
+          typeof patch.compaction === "object" &&
+          "enabled" in patch.compaction
+        ) {
+          await get().setAutoCompaction(
+            Boolean((patch.compaction as { enabled: boolean }).enabled)
+          );
+        }
+        if (
+          patch.retry &&
+          typeof patch.retry === "object" &&
+          "enabled" in patch.retry
+        ) {
+          await get().setAutoRetry(
+            Boolean((patch.retry as { enabled: boolean }).enabled)
+          );
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    updateProjectTrust: async (decision) => {
+      try {
+        const status = await backend.setProjectTrust(get().cwd, decision);
+        set({ trustStatus: status });
+        pushToast(
+          decision === true
+            ? tr("toast.trustAllowed")
+            : decision === false
+            ? tr("toast.trustDenied")
+            : tr("toast.trustReset"),
+          "info"
+        );
+        if (decision !== null) {
+          await get().reloadRuntime();
+        }
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    clearRawLogs: async () => {
+      set({ rawLogs: [] });
+      if (isTauriRuntime()) {
+        await backend.rpcClearRawLogs().catch(() => {});
+      }
+    },
+  };
+});
