@@ -597,6 +597,7 @@ const ChatMinimapInner: React.FC<ChatMinimapProps> = ({
         window.removeEventListener("pointermove", onMove, true);
         window.removeEventListener("pointerup", onEnd, true);
         window.removeEventListener("pointercancel", onEnd, true);
+        window.removeEventListener("blur", onEnd);
         document.body.style.cursor = prevCursor;
         document.body.style.userSelect = prevSelect;
 
@@ -617,6 +618,7 @@ const ChatMinimapInner: React.FC<ChatMinimapProps> = ({
       window.addEventListener("pointermove", onMove, true);
       window.addEventListener("pointerup", onEnd, true);
       window.addEventListener("pointercancel", onEnd, true);
+      window.addEventListener("blur", onEnd);
     },
     [
       applyBarPan,

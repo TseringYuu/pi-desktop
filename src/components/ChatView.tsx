@@ -22,7 +22,7 @@ import {
   findVisibleRange,
   shouldRewindowRange,
 } from "../lib/chat-virtualizer";
-import { AnimatedPiLogo } from "./Logo";
+import { AnimatedPiLogo, prefersReducedMotion } from "./Logo";
 import { ChatMinimap } from "./ChatMinimap";
 import { basename, shortenPath } from "../lib/relative-time";
 import { useI18n } from "../i18n";
@@ -100,6 +100,11 @@ export const ChatView: React.FC = () => {
   const mountedRowsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const sharedRowObserverRef = useRef<ResizeObserver | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const smoothScrollRafRef = useRef<number | null>(null);
+  const smoothScrollSettleRafRef = useRef<number | null>(null);
+  const smoothScrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSmoothScrollingToBottomRef = useRef(false);
+  const smoothScrollStartMsRef = useRef(0);
   const idleMeasureTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isScrollingRef = useRef(false);
   const isScrubbingRef = useRef(false);
@@ -153,13 +158,58 @@ export const ChatView: React.FC = () => {
     }
   }, [transcriptSearchOpen]);
 
+  const cancelSmoothScrollToBottom = useCallback(() => {
+    if (smoothScrollRafRef.current !== null) {
+      cancelAnimationFrame(smoothScrollRafRef.current);
+      smoothScrollRafRef.current = null;
+    }
+    if (smoothScrollSettleRafRef.current !== null) {
+      cancelAnimationFrame(smoothScrollSettleRafRef.current);
+      smoothScrollSettleRafRef.current = null;
+    }
+    if (smoothScrollSettleTimerRef.current !== null) {
+      clearTimeout(smoothScrollSettleTimerRef.current);
+      smoothScrollSettleTimerRef.current = null;
+    }
+    isSmoothScrollingToBottomRef.current = false;
+  }, []);
+
   useEffect(() => {
     return () => {
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      cancelSmoothScrollToBottom();
       if (idleMeasureTimerRef.current !== null) clearTimeout(idleMeasureTimerRef.current);
       sharedRowObserverRef.current?.disconnect();
     };
-  }, []);
+  }, [cancelSmoothScrollToBottom]);
+
+  // Allow deliberate manual scrolling to cancel an in-flight smooth scroll-to-bottom immediately
+  // without letting brief residual trackpad inertia from right before the click hijack it.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!isSmoothScrollingToBottomRef.current) return;
+      const elapsed = performance.now() - smoothScrollStartMsRef.current;
+      const strongUpward = e.deltaY <= -12 && elapsed > 80;
+      const deliberateMove = Math.abs(e.deltaY) >= 4 && elapsed > 140;
+      if (strongUpward || deliberateMove) {
+        cancelSmoothScrollToBottom();
+        programmaticScrollUntilRef.current = 0;
+      }
+    };
+    const onTouchStart = () => {
+      if (!isSmoothScrollingToBottomRef.current) return;
+      cancelSmoothScrollToBottom();
+      programmaticScrollUntilRef.current = 0;
+    };
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+    };
+  }, [cancelSmoothScrollToBottom]);
 
   // Pair toolResult messages by toolCallId for inline rendering
   const toolResultMap = useMemo(() => {
@@ -411,18 +461,135 @@ export const ChatView: React.FC = () => {
     (behavior: ScrollBehavior = "auto") => {
       const el = scrollRef.current;
       if (!el) return;
-      programmaticScrollUntilRef.current =
-        performance.now() + (behavior === "smooth" ? 450 : 120);
-      if (behavior === "smooth") {
-        const targetBottom = Math.max(0, el.scrollHeight - el.clientHeight);
-        syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX, targetBottom);
-        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      } else {
+
+      cancelSmoothScrollToBottom();
+      isScrubbingRef.current = false;
+
+      if (behavior !== "smooth" || prefersReducedMotion()) {
+        programmaticScrollUntilRef.current = performance.now() + 140;
         el.scrollTop = el.scrollHeight;
         syncVisibleRangeNow(true);
+        onChatThumbScroll();
+        return;
       }
+
+      // Deterministic rAF smooth scroll controller:
+      // Unlike native `el.scrollTo({ behavior: "smooth" })`, directly driving `el.scrollTop`
+      // never gets silently cancelled by macOS WKWebView trackpad inertia or virtualizer
+      // DOM re-windowing, and tracks live `scrollHeight` growth as bottom rows mount.
+      if (idleMeasureTimerRef.current !== null) {
+        clearTimeout(idleMeasureTimerRef.current);
+        idleMeasureTimerRef.current = null;
+      }
+
+      const initialMaxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      const initialTop = el.scrollTop;
+      const initialDistance = initialMaxScroll - initialTop;
+
+      if (initialDistance <= 2) {
+        programmaticScrollUntilRef.current = performance.now() + 120;
+        el.scrollTop = el.scrollHeight;
+        syncVisibleRangeNow(true);
+        onChatThumbScroll();
+        return;
+      }
+
+      isSmoothScrollingToBottomRef.current = true;
+      smoothScrollStartMsRef.current = performance.now();
+      programmaticScrollUntilRef.current = smoothScrollStartMsRef.current + 600;
+
+      const finishScrollToBottom = () => {
+        const node = scrollRef.current;
+        if (!node) {
+          isSmoothScrollingToBottomRef.current = false;
+          return;
+        }
+        node.scrollTop = node.scrollHeight;
+        syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX);
+        isScrollingRef.current = false;
+        flushIdleMeasurements();
+        onChatThumbScroll();
+
+        // Final settle passes after newly mounted bottom rows commit & measure their real height
+        const settleBottom = () => {
+          const cur = scrollRef.current;
+          if (!cur || !autoFollowRef.current || !isSmoothScrollingToBottomRef.current) return;
+          programmaticScrollUntilRef.current = performance.now() + 120;
+          cur.scrollTop = cur.scrollHeight;
+          onChatThumbScroll();
+        };
+
+        smoothScrollSettleRafRef.current = requestAnimationFrame(() => {
+          smoothScrollSettleRafRef.current = null;
+          settleBottom();
+          smoothScrollSettleTimerRef.current = setTimeout(() => {
+            smoothScrollSettleTimerRef.current = null;
+            settleBottom();
+            isSmoothScrollingToBottomRef.current = false;
+          }, 70);
+        });
+      };
+
+      const runAnimation = (fromTop: number, durationMs: number) => {
+        const animStart = performance.now();
+        const step = (now: number) => {
+          const node = scrollRef.current;
+          if (!node || !isSmoothScrollingToBottomRef.current) {
+            smoothScrollRafRef.current = null;
+            return;
+          }
+          const progress = Math.min(1, (now - animStart) / durationMs);
+          const eased = 1 - Math.pow(1 - progress, 3); // easeOutCubic
+          const liveMaxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
+          programmaticScrollUntilRef.current = now + 260;
+
+          if (progress >= 1 || liveMaxScroll - fromTop <= 1) {
+            smoothScrollRafRef.current = null;
+            finishScrollToBottom();
+            return;
+          }
+
+          node.scrollTop = Math.round(fromTop + (liveMaxScroll - fromTop) * eased);
+          onChatThumbScroll();
+          smoothScrollRafRef.current = requestAnimationFrame(step);
+        };
+        smoothScrollRafRef.current = requestAnimationFrame(step);
+      };
+
+      // For very long virtualized transcripts, mount the bottom window first and glide
+      // cleanly across the bottom overscan runway (zero blank spacer flash or DOM thrash).
+      const LONG_JUMP_THRESHOLD_PX = 2400;
+      if (isVirtualizedRef.current && initialDistance > LONG_JUMP_THRESHOLD_PX) {
+        const runway = Math.min(
+          initialDistance,
+          VIRTUAL_OVERSCAN_PX - 120,
+          Math.max(el.clientHeight * 1.1, 680)
+        );
+        syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX, initialMaxScroll);
+        smoothScrollRafRef.current = requestAnimationFrame(() => {
+          const node = scrollRef.current;
+          if (!node || !isSmoothScrollingToBottomRef.current) {
+            smoothScrollRafRef.current = null;
+            return;
+          }
+          const committedMax = Math.max(0, node.scrollHeight - node.clientHeight);
+          const runwayStart = Math.max(0, committedMax - runway);
+          node.scrollTop = runwayStart;
+          onChatThumbScroll();
+          runAnimation(runwayStart, 240);
+        });
+        return;
+      }
+
+      const durationMs = Math.min(320, Math.max(180, Math.round(initialDistance * 0.14)));
+      runAnimation(initialTop, durationMs);
     },
-    [syncVisibleRangeNow]
+    [
+      cancelSmoothScrollToBottom,
+      flushIdleMeasurements,
+      onChatThumbScroll,
+      syncVisibleRangeNow,
+    ]
   );
 
   // Always re-enable auto-follow & scroll to bottom immediately when user sends a message or runs !bash
@@ -460,10 +627,12 @@ export const ChatView: React.FC = () => {
   // Deliberately excludes `autoFollow` and `layoutVersion` so scrolling near the bottom
   // or expanding/collapsing tool calls NEVER yanks the viewport to the bottom.
   useEffect(() => {
-    if (!autoFollowRef.current) return;
+    if (!autoFollowRef.current || isSmoothScrollingToBottomRef.current) return;
     snapToBottom("auto");
     const rafId = requestAnimationFrame(() => {
-      if (autoFollowRef.current) snapToBottom("auto");
+      if (autoFollowRef.current && !isSmoothScrollingToBottomRef.current) {
+        snapToBottom("auto");
+      }
     });
     return () => cancelAnimationFrame(rafId);
   }, [
@@ -482,13 +651,18 @@ export const ChatView: React.FC = () => {
     if (isScrubbingRef.current) return;
     isScrollingRef.current = true;
     onChatThumbScroll();
+
+    // While our deterministic smooth scroll-to-bottom is driving scrollTop, skip idle
+    // measurement and mid-flight re-windowing so we never thrash the virtualized DOM.
+    if (isSmoothScrollingToBottomRef.current) return;
+
     scheduleIdleMeasurement();
 
     if (scrollRafRef.current === null) {
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null;
         const el = scrollRef.current;
-        if (!el || isScrubbingRef.current) return;
+        if (!el || isScrubbingRef.current || isSmoothScrollingToBottomRef.current) return;
 
         if (performance.now() >= programmaticScrollUntilRef.current) {
           const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -502,13 +676,15 @@ export const ChatView: React.FC = () => {
     }
   };
 
-  const scrollToBottom = () => {
+  const scrollToBottom = useCallback(() => {
+    autoFollowRef.current = true;
     setAutoFollow(true);
     snapToBottom("smooth");
-  };
+  }, [snapToBottom]);
 
   const handleMinimapJump = useCallback(
     (index: number) => {
+      cancelSmoothScrollToBottom();
       const el = scrollRef.current;
       const items = transcriptItemsRef.current;
       if (!el || index < 0 || index >= items.length) return;
@@ -525,7 +701,7 @@ export const ChatView: React.FC = () => {
       syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX);
       scheduleIdleMeasurement();
     },
-    [syncVisibleRangeNow, scheduleIdleMeasurement]
+    [cancelSmoothScrollToBottom, syncVisibleRangeNow, scheduleIdleMeasurement]
   );
 
   const handleScrubStateChange = useCallback(
@@ -533,6 +709,7 @@ export const ChatView: React.FC = () => {
       isScrubbingRef.current = scrubbing;
       const el = scrollRef.current;
       if (scrubbing) {
+        cancelSmoothScrollToBottom();
         isScrollingRef.current = true;
         if (idleMeasureTimerRef.current !== null) {
           clearTimeout(idleMeasureTimerRef.current);
@@ -554,7 +731,7 @@ export const ChatView: React.FC = () => {
         scheduleIdleMeasurement();
       }
     },
-    [syncVisibleRangeNow, scheduleIdleMeasurement]
+    [cancelSmoothScrollToBottom, syncVisibleRangeNow, scheduleIdleMeasurement]
   );
 
   const handleMinimapScrub = useCallback(
@@ -910,7 +1087,7 @@ export const ChatView: React.FC = () => {
               <button
                 type="button"
                 onClick={onScrollToBottom}
-                className="pi-circle-btn absolute bottom-3 right-6 z-20"
+                className="pi-circle-btn absolute bottom-3 right-6 z-30"
                 style={{
                   background: "var(--bg-elevated)",
                   color: "var(--text-secondary)",
