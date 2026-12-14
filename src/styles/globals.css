@@ -1034,59 +1034,38 @@ input[type="number"] {
   will-change: background-position;
 }
 
-/* Bespoke sidebar session running indicator — 2x2 micro matrix diagonal wave (N4) */
+/* Bespoke sidebar session running indicator — 2x2 crisp square matrix diagonal wave (N4) */
 @keyframes pi-matrix-cell {
   0%, 100% {
     opacity: 0.16;
-    transform: scale(0.86);
   }
   45% {
-    opacity: 0.92;
-    transform: scale(1);
+    opacity: 0.94;
   }
 }
 
 .pi-session-loader {
-  display: inline-grid;
-  grid-template-columns: repeat(2, 3.5px);
-  gap: 2px;
-  align-items: center;
-  justify-items: center;
+  display: block;
   flex-shrink: 0;
+  color: var(--text-primary);
 }
 
-.pi-session-loader span {
-  display: block;
-  width: 3.5px;
-  height: 3.5px;
-  border-radius: 1px;
-  background: var(--text-primary);
-  transform-origin: center;
+.pi-session-loader rect {
+  fill: currentColor;
   animation: pi-matrix-cell 1.35s ease-in-out infinite;
 }
 
-.pi-session-loader span:nth-child(1) {
+.pi-session-loader rect:nth-child(1) {
   animation-delay: 0s;
 }
 
-.pi-session-loader span:nth-child(2),
-.pi-session-loader span:nth-child(3) {
+.pi-session-loader rect:nth-child(2),
+.pi-session-loader rect:nth-child(3) {
   animation-delay: 0.22s;
 }
 
-.pi-session-loader span:nth-child(4) {
+.pi-session-loader rect:nth-child(4) {
   animation-delay: 0.44s;
-}
-
-.pi-session-loader-sm {
-  grid-template-columns: repeat(2, 3px);
-  gap: 1.5px;
-}
-
-.pi-session-loader-sm span {
-  width: 3px;
-  height: 3px;
-  border-radius: 0.75px;
 }
 
 /* ==========================================================================
@@ -1240,7 +1219,7 @@ input[type="number"] {
   .pi-boot-splash *,
   .pi-text-shimmer,
   .pi-text-shimmer-strong,
-  .pi-session-loader span,
+  .pi-session-loader rect,
   .pi-collapsible,
   .pi-context-menu {
     animation: none !important;
