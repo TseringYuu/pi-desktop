@@ -29,6 +29,7 @@ export function createUpdateSlice({
   return {
     piUpdateStatus: null,
     piUpdateChecking: false,
+    piUpdateLastCheckedAt: 0,
     piUpgrading: false,
     piUpgradeTarget: null,
     piUpgradeLogs: [],
@@ -46,6 +47,7 @@ export function createUpdateSlice({
         set((s) => ({
           piUpdateStatus: status,
           piUpdateChecking: false,
+          piUpdateLastCheckedAt: Date.now(),
           piUpdatePillDismissed:
             status.hasUpdate || status.isOlderThanCompat
               ? s.piUpdatePillDismissed
@@ -188,7 +190,11 @@ export function createUpdateSlice({
           const shouldReload =
             target === "models" || target === "all" || res.changed;
           if (shouldReload) {
-            if (!isForegroundBusy()) {
+            if (target === "models" && get().processInfo?.bridgeLoaded) {
+              // Live in-place refresh keeps the active session and streaming state intact
+              await get().refreshAvailableModels({ force: false, silent: true });
+              pushToast(tr("piUpdate.modelsRefreshed"), "success");
+            } else if (!isForegroundBusy()) {
               await get().reloadRuntime({ silentToast: true });
               if (target === "models") {
                 pushToast(tr("piUpdate.modelsRefreshed"), "success");

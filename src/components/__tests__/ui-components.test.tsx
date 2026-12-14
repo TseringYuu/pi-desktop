@@ -10,6 +10,8 @@ import { ContextMenuHost, openContextMenu } from "../ui/ContextMenu";
 import { AppErrorBoundary } from "../AppErrorBoundary";
 import { FileDropOverlay } from "../FileDropOverlay";
 import { Composer } from "../Composer";
+import { ModelThinkingControl } from "../ModelThinkingControl";
+import { SettingsModal } from "../Modals/SettingsModal";
 import { UserMessageView } from "../message/UserMessageView";
 import { backend, type DragDropEvent } from "../../lib/tauri";
 import { buildComposerFileAttachment } from "../../lib/file-mentions";
@@ -378,5 +380,141 @@ describe("Core UI & Accessibility components", () => {
     expect(inlineChips).toHaveLength(1);
     expect(inlineChips[0]).toHaveAttribute("data-file-link", "src/main.ts");
     expect(inlineChips[0].textContent).toContain("main.ts");
+  });
+
+  it("auto-refreshes models on ModelThinkingControl open, exposes force-refresh button, and handles Pi 1.10.0 thinking levels", () => {
+    const refreshMock = vi.fn().mockResolvedValue([]);
+    const origRefresh = usePiStore.getState().refreshAvailableModels;
+
+    usePiStore.setState({
+      availableModels: [
+        {
+          id: "gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
+          api: "openai-codex-responses",
+          provider: "openai-codex",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 272_000,
+          maxTokens: 128_000,
+        },
+        {
+          id: "qwen3.8-local",
+          name: "Qwen3.8",
+          api: "openai-completions",
+          provider: "llama.cpp",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 131_072,
+          maxTokens: 32_768,
+        },
+      ],
+      modelsRefreshing: false,
+      // Pi 1.10.0 llama.cpp template levels even when model.reasoning is false
+      availableThinkingLevels: ["low", "medium", "xhigh"],
+      sessionState: {
+        model: {
+          id: "qwen3.8-local",
+          name: "Qwen3.8",
+          api: "openai-completions",
+          provider: "llama.cpp",
+          reasoning: false,
+          input: ["text"],
+          contextWindow: 131_072,
+          maxTokens: 32_768,
+        },
+        thinkingLevel: "medium",
+        isStreaming: false,
+        isCompacting: false,
+        steeringMode: "one-at-a-time",
+        followUpMode: "one-at-a-time",
+        sessionId: "sess-1",
+        autoCompactionEnabled: true,
+        messageCount: 0,
+        pendingMessageCount: 0,
+      },
+      refreshAvailableModels: refreshMock,
+    });
+
+    try {
+      render(<ModelThinkingControl />);
+      expect(refreshMock).not.toHaveBeenCalled();
+
+      // Opening model selector automatically triggers silent background refresh
+      fireEvent.click(screen.getByRole("button", { name: /Qwen3\.8/i }));
+      expect(refreshMock).toHaveBeenCalledTimes(1);
+      expect(refreshMock).toHaveBeenCalledWith({ force: false, silent: true });
+
+      // GPT-6.3 Astra is visible in the list and template thinking levels are enabled even with reasoning=false
+      expect(screen.getByText("GPT-6.3 Astra")).toBeInTheDocument();
+      expect(screen.getByTestId("refresh-models-btn")).toBeInTheDocument();
+
+      // Clicking "Refresh models" triggers a forced live network refresh
+      fireEvent.click(screen.getByTestId("refresh-models-btn"));
+      expect(refreshMock).toHaveBeenCalledTimes(2);
+      expect(refreshMock).toHaveBeenLastCalledWith({
+        force: true,
+        silent: false,
+      });
+    } finally {
+      usePiStore.setState({ refreshAvailableModels: origRefresh });
+    }
+  });
+
+  it("re-checks stale Pi CLI version on SettingsModal open and avoids false up-to-date badge on check error", () => {
+    const checkPiMock = vi.fn().mockResolvedValue(null);
+    const origCheckPi = usePiStore.getState().checkPiUpdate;
+
+    usePiStore.setState({
+      locale: "zh-CN",
+      installation: {
+        binaryPath: "/usr/local/bin/pi",
+        version: "1.10.0",
+        compatVersion: "1.10.0",
+        isExactCompat: true,
+        packageDir: null,
+        nodePath: null,
+        agentDir: "/tmp/.pi/agent",
+      },
+      piUpdateStatus: {
+        currentVersion: "1.10.0",
+        compatVersion: "1.10.0",
+        latestVersion: null,
+        releaseNote: null,
+        hasUpdate: false,
+        isOlderThanCompat: false,
+        isExactCompat: true,
+        binaryPath: "/usr/local/bin/pi",
+        checkError: "Network timeout",
+      },
+      piUpdateChecking: false,
+      piUpdateLastCheckedAt: 0,
+      piUpgrading: false,
+      piUpgradeLogs: [],
+      piUpgradeResult: null,
+      piUpgradeNeedsReload: false,
+      desktopUpdateStatus: null,
+      desktopUpdateChecking: false,
+      settings: {
+        user: {},
+        project: {},
+        userPath: "/tmp/settings.json",
+        projectPath: null,
+      },
+      checkPiUpdate: checkPiMock,
+    });
+
+    try {
+      render(<SettingsModal onClose={() => {}} />);
+
+      // Stale / failed update status automatically triggers a fresh silent check on open
+      expect(checkPiMock).toHaveBeenCalledWith({ silent: true });
+
+      // Must NOT falsely display "已是最新" when checkError is present
+      expect(screen.queryByText("已是最新")).not.toBeInTheDocument();
+      expect(screen.getByText("检查失败")).toBeInTheDocument();
+    } finally {
+      usePiStore.setState({ checkPiUpdate: origCheckPi });
+    }
   });
 });

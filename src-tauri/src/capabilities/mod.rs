@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // ============================================================================
-// Shared JSON & YAML Frontmatter Helpers (strictly Pi CLI v1.9.1 schema-pure)
+// Shared JSON & YAML Frontmatter Helpers (strictly Pi CLI v1.10.0 schema-pure)
 // ============================================================================
 
 pub(super) fn read_json_object(path: &Path) -> Map<String, Value> {

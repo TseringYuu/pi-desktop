@@ -44,6 +44,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   const installation = usePiStore((s) => s.installation);
   const piUpdateStatus = usePiStore((s) => s.piUpdateStatus);
   const piUpdateChecking = usePiStore((s) => s.piUpdateChecking);
+  const piUpdateLastCheckedAt = usePiStore((s) => s.piUpdateLastCheckedAt);
   const piUpgrading = usePiStore((s) => s.piUpgrading);
   const piUpgradeTarget = usePiStore((s) => s.piUpgradeTarget);
   const piUpgradeLogs = usePiStore((s) => s.piUpgradeLogs);
@@ -66,6 +67,19 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
       logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
     }
   }, [piUpgradeLogs.length]);
+
+  // Re-check remote Pi CLI release when opening Settings if the cached check is stale (> 60s)
+  useEffect(() => {
+    const isStale =
+      !piUpdateStatus ||
+      Boolean(piUpdateStatus.checkError) ||
+      Date.now() - piUpdateLastCheckedAt > 60_000;
+    if (isStale && !piUpdateChecking && !piUpgrading) {
+      void checkPiUpdate({ silent: true });
+    }
+    // Only run on modal open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const currentPiVersion =
     piUpdateStatus?.currentVersion ?? installation?.version ?? null;
@@ -156,7 +170,27 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                               target: targetPiVersion,
                             })}
                       </span>
-                    ) : (
+                    ) : piUpdateChecking && !piUpdateStatus ? (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                        style={{
+                          background: "var(--bg-surface-active)",
+                          color: "var(--text-tertiary)",
+                        }}
+                      >
+                        {t("piUpdate.checking")}
+                      </span>
+                    ) : piUpdateStatus?.checkError ? (
+                      <span
+                        className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                        style={{
+                          background: "rgba(222, 176, 86, 0.12)",
+                          color: "var(--status-warn)",
+                        }}
+                      >
+                        {t("piUpdate.badgeCheckFailed")}
+                      </span>
+                    ) : piUpdateStatus?.latestVersion ? (
                       <span
                         className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
                         style={{
@@ -166,7 +200,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                       >
                         {t("piUpdate.badgeUpToDate")}
                       </span>
-                    )}
+                    ) : null}
                   </div>
 
                   <div

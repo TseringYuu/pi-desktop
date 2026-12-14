@@ -9,7 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub const PI_COMPAT_VERSION: &str = "1.9.1";
+pub const PI_COMPAT_VERSION: &str = "1.10.0";
 const PI_LATEST_VERSION_URL: &str = "https://pi.dev/api/latest-version";
 const DESKTOP_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/TseringYuu/pi-desktop/releases/latest";
@@ -487,6 +487,8 @@ pub async fn check_pi_update() -> Result<PiUpdateStatus, String> {
     let (latest_version, release_note, check_error) = match client
         .get(PI_LATEST_VERSION_URL)
         .header("Accept", "application/json")
+        .header("Cache-Control", "no-cache")
+        .header("Pragma", "no-cache")
         .header("User-Agent", ua)
         .send()
         .await

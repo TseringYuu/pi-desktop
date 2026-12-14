@@ -107,6 +107,7 @@ let reqSeq = 0;
 let navSeq = 0;
 let listenersAttached = false;
 let quotaRefreshInterval: ReturnType<typeof setInterval> | null = null;
+let updateCheckInterval: ReturnType<typeof setInterval> | null = null;
 
 function hasInFlightWorkRequest(runtimeId: number | null): boolean {
   if (runtimeId === null) return false;
@@ -620,6 +621,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     compactionReason: null,
 
     availableModels: [],
+    modelsRefreshing: false,
     availableThinkingLevels: ["off"],
     dynamicCommands: [],
 
@@ -931,14 +933,21 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const rawLogs = await backend.rpcGetRawLogs();
         set({ rawLogs, initialized: true, connecting: false });
 
-        // Non-blocking checks against Pi CLI and pi desktop GitHub Releases
+        // Non-blocking checks against Pi CLI, Desktop Releases, and live remote model catalog
         void get().checkPiUpdate({ silent: true });
         void get().checkDesktopUpdate({ silent: true });
+        void get().refreshAvailableModels({ force: false, silent: true });
 
         if (!quotaRefreshInterval) {
           quotaRefreshInterval = setInterval(() => {
             void get().refreshProviders(true);
           }, 5 * 60 * 1000);
+        }
+        if (!updateCheckInterval) {
+          updateCheckInterval = setInterval(() => {
+            void get().checkPiUpdate({ silent: true });
+            void get().checkDesktopUpdate({ silent: true });
+          }, 2 * 60 * 60 * 1000);
         }
       } catch (err) {
         set({
@@ -2166,6 +2175,101 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         set({ retryNotice: null });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+
+    refreshAvailableModels: async (options?: {
+      force?: boolean;
+      silent?: boolean;
+    }) => {
+      const force = Boolean(options?.force);
+      const silent = options?.silent ?? true;
+      const rid = get().activeRuntimeId;
+      if (rid === null || !get().processInfo?.running) return null;
+
+      set({ modelsRefreshing: true });
+      try {
+        if (get().processInfo?.bridgeLoaded) {
+          // Run Pi's native `modelRegistry.refresh({ allowNetwork: true, force })` in-place
+          // inside the live RPC process (executes immediately even while streaming).
+          await get()
+            .sendRpc(
+              {
+                type: "prompt",
+                message: `/pi-desktop:refresh-models ${JSON.stringify({ force })}`,
+              },
+              20_000,
+              rid
+            )
+            .catch(() => {});
+        } else if (force && isTauriRuntime()) {
+          // Graceful pure-RPC fallback when the optional bridge extension is unavailable
+          await get().upgradePiCli("models");
+          set({ modelsRefreshing: false });
+          return get().availableModels;
+        }
+
+        const [modelsRes, levelsRes, stateRes] = await Promise.all([
+          get().sendRpc<{ models: PiModel[] }>(
+            { type: "get_available_models" },
+            15_000,
+            rid
+          ),
+          get().sendRpc<{ levels: ThinkingLevel[] }>(
+            { type: "get_available_thinking_levels" },
+            15_000,
+            rid
+          ),
+          get().sendRpc<RpcSessionState>({ type: "get_state" }, 15_000, rid),
+        ]);
+
+        const models = modelsRes?.models ?? [];
+        const resolvedLevels = levelsRes?.levels?.length
+          ? levelsRes.levels
+          : (["off"] as ThinkingLevel[]);
+
+        set((s) => {
+          if (s.activeRuntimeId === rid) {
+            return {
+              availableModels: models,
+              availableThinkingLevels: resolvedLevels,
+              sessionState: stateRes ?? s.sessionState,
+              modelsRefreshing: false,
+            };
+          }
+          const bg = s.backgroundSessions[rid];
+          if (bg) {
+            return {
+              modelsRefreshing: false,
+              backgroundSessions: {
+                ...s.backgroundSessions,
+                [rid]: {
+                  ...bg,
+                  availableModels: models,
+                  availableThinkingLevels: resolvedLevels,
+                  sessionState: stateRes ?? bg.sessionState,
+                },
+              },
+            };
+          }
+          return { modelsRefreshing: false };
+        });
+
+        if (!silent) {
+          pushToast(tr("model.refreshed", { count: models.length }), "success");
+        }
+        return models;
+      } catch (err) {
+        set({ modelsRefreshing: false });
+        if (!silent) {
+          pushToast(
+            tr("model.refreshFailed", {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+            "error"
+          );
+        }
+        return null;
       }
     },
 

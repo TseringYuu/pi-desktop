@@ -132,6 +132,7 @@ export interface BackgroundSessionRuntime extends SessionRuntimeSlice {
 export interface UpdateSlice {
   piUpdateStatus: PiUpdateStatus | null;
   piUpdateChecking: boolean;
+  piUpdateLastCheckedAt: number;
   piUpgrading: boolean;
   piUpgradeTarget: PiUpgradeTarget | null;
   piUpgradeLogs: PiUpgradeLogEvent[];
@@ -219,6 +220,7 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
 
   // Models, thinking, commands
   availableModels: PiModel[];
+  modelsRefreshing: boolean;
   availableThinkingLevels: ThinkingLevel[];
   dynamicCommands: RpcSlashCommand[];
 
@@ -292,6 +294,10 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   abortRetry: () => Promise<void>;
 
   // Model & Thinking
+  refreshAvailableModels: (options?: {
+    force?: boolean;
+    silent?: boolean;
+  }) => Promise<PiModel[] | null>;
   selectModel: (provider: string, modelId: string) => Promise<void>;
   cycleModel: () => Promise<void>;
   selectThinkingLevel: (level: ThinkingLevel) => Promise<void>;

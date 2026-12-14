@@ -171,7 +171,7 @@ pub fn list_pi_packages_in(agent_dir: &Path, cwd: Option<&str>) -> PackagesSnaps
     let user_ext_cfg = read_string_array_field(&user_settings, "extensions");
     let project_ext_cfg = read_string_array_field(&project_settings, "extensions");
 
-    // 4 official Pi CLI v1.9.1 built-in extensions (settings.md#resources)
+    // 4 official Pi CLI v1.10.0 built-in extensions (settings.md#resources)
     let builtins = [
         (
             "builtin:mcp",

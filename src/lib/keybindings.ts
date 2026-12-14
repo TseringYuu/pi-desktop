@@ -1,5 +1,5 @@
 /**
- * Pi CLI v1.9.1 `keybindings.json` parser, matcher, and formatter.
+ * Pi CLI v1.10.0 `keybindings.json` parser, matcher, and formatter.
  *
  * Strictly aligned with `@earendil-works/pi-coding-agent/docs/keybindings.md`:
  * - A configured string or string[] replaces the default for that action.
@@ -31,7 +31,7 @@ export interface KeyEventLike {
 }
 
 /**
- * Default keybindings for actions supported by pi desktop (aligned with Pi CLI v1.9.1).
+ * Default keybindings for actions supported by pi desktop (aligned with Pi CLI v1.10.0).
  * User overrides in `~/.pi/agent/keybindings.json` replace these per action ID.
  */
 export const PI_ACTION_DEFAULT_CHORDS: Record<string, readonly string[]> = {

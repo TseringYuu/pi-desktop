@@ -479,7 +479,7 @@ const hasLocalPiCli =
 
 describe("Live headless Pi RPC integration", () => {
   it.skipIf(!hasLocalPiCli)(
-    "speaks Pi RPC v1.9.1 protocol with bridge extension loaded",
+    "speaks Pi RPC v1.10.0 protocol with bridge extension loaded",
     async () => {
       const bridgePath = path.resolve(
         process.cwd(),
@@ -516,7 +516,7 @@ describe("Live headless Pi RPC integration", () => {
             records.push(obj);
             if (obj.type === "response") {
               seenResponses++;
-              if (seenResponses >= 5) {
+              if (seenResponses >= 6) {
                 clearTimeout(timer);
                 child.stdin.end();
                 resolve();
@@ -544,9 +544,14 @@ describe("Live headless Pi RPC integration", () => {
           command: "echo pi-rpc-ok",
           excludeFromContext: true,
         });
+        send({
+          id: "t6",
+          type: "prompt",
+          message: '/pi-desktop:refresh-models {"force":false}',
+        });
       });
 
-      expect(PI_COMPAT_VERSION).toBe("1.9.1");
+      expect(PI_COMPAT_VERSION).toBe("1.10.0");
       const byId = new Map(
         records
           .filter((r) => r.type === "response" && typeof r.id === "string")
@@ -558,12 +563,18 @@ describe("Live headless Pi RPC integration", () => {
       expect(byId.get("t3")?.success).toBe(true);
       expect(byId.get("t4")?.success).toBe(true);
       expect(byId.get("t5")?.success).toBe(true);
+      expect(byId.get("t6")?.success).toBe(true);
+      expect(
+        (byId.get("t6")?.data as { disposition?: string } | undefined)
+          ?.disposition
+      ).toBe("handled");
 
       const commands = (
         byId.get("t4")?.data as { commands: Array<{ name: string }> }
       ).commands.map((c) => c.name);
       expect(commands).toContain("pi-desktop:navigate-tree");
       expect(commands).toContain("pi-desktop:set-label");
+      expect(commands).toContain("pi-desktop:refresh-models");
 
       const bashData = byId.get("t5")?.data as {
         output: string;

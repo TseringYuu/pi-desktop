@@ -1,7 +1,7 @@
 /**
- * Pi RPC Protocol v1.9.1 TypeScript Definitions & Streaming Reconstructor.
+ * Pi RPC Protocol v1.10.0 TypeScript Definitions & Streaming Reconstructor.
  *
- * Strictly aligned with @earendil-works/pi-coding-agent v1.9.1:
+ * Strictly aligned with @earendil-works/pi-coding-agent v1.10.0:
  *   - docs/rpc.md
  *   - docs/rpc-commands.md
  *   - docs/json.md
@@ -10,7 +10,7 @@
  *   - dist/modes/rpc/rpc-types.d.ts
  */
 
-export const PI_COMPAT_VERSION = "1.9.1";
+export const PI_COMPAT_VERSION = "1.10.0";
 
 export type ThinkingLevel =
   | "off"

@@ -211,6 +211,11 @@ export const en: Record<MessageKey, string> = {
   "model.reasoning": "Reasoning",
   "model.unsupported": "Unsupported",
   "model.reasoningUnsupportedDesc": "Current model does not expose reasoning levels",
+  "model.refreshCatalog": "Refresh models",
+  "model.refreshing": "Refreshing model catalog...",
+  "model.count": "{count} models available",
+  "model.refreshed": "Model catalog refreshed ({count} models available)",
+  "model.refreshFailed": "Failed refreshing model catalog: {error}",
 
   // Settings Modal & Dropdown Options
   "settings.title": "Settings",
@@ -557,9 +562,9 @@ export const en: Record<MessageKey, string> = {
   "ext.updatedWhileDisabled": "Extension \"{name}\" was updated while disabled (press ⌘⇧E to enable)",
   "ext.updatedWhileSafeMode": "Extension \"{name}\" was updated while Safe Mode is active (press ⌘⇧E)",
 
-  // Extensions & Capabilities Hub (Pi CLI v1.9.1 alignment)
+  // Extensions & Capabilities Hub (Pi CLI v1.10.0 alignment)
   "ext.hubTitle": "Extensions & Capabilities",
-  "ext.hubSubtitle": "100% Pi CLI v1.9.1 compatible · MCP · Skills · Packages · Prompts · Desktop SDK",
+  "ext.hubSubtitle": "100% Pi CLI v1.10.0 compatible · MCP · Skills · Packages · Prompts · Desktop SDK",
   "ext.tab.mcp": "MCP",
   "ext.tab.skills": "Skills",
   "ext.tab.packages": "Packages",
@@ -722,6 +727,7 @@ export const en: Record<MessageKey, string> = {
   "piUpdate.badgeSyncAvailable": "Sync to v{target}",
   "piUpdate.badgeUpdateAvailable": "v{target} available",
   "piUpdate.badgeUpToDate": "Up to date",
+  "piUpdate.badgeCheckFailed": "Check failed",
   "piUpdate.compatTarget": "Desktop target: v{version}",
   "piUpdate.latestRemote": "Latest on pi.dev: v{version}",
   "piUpdate.checkBtn": "Check updates",
