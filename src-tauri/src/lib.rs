@@ -396,7 +396,7 @@ async fn sdk_fs_quick_look(cwd: String, rel_path: String) -> Result<(), String> 
     .map_err(|e| e.to_string())?
 }
 
-// --- Pi CLI v1.9.1 Capabilities (MCP, Skills, Packages, Prompts) ---
+// --- Pi CLI v1.10.0 Capabilities (MCP, Skills, Packages, Prompts) ---
 
 #[tauri::command]
 fn load_mcp_config(cwd: Option<String>) -> McpConfigSnapshot {

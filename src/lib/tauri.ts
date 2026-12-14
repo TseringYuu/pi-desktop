@@ -257,7 +257,7 @@ export interface SdkFsStatResult {
 }
 
 // ============================================================================
-// Pi CLI v1.9.1 Native Capabilities (MCP, Skills, Packages, Prompt Templates)
+// Pi CLI v1.10.0 Native Capabilities (MCP, Skills, Packages, Prompt Templates)
 // ============================================================================
 
 export type CapabilityScope = "user" | "project";
@@ -571,7 +571,7 @@ export const backend = {
   sdkFsQuickLook: (cwd: string, relPath: string) =>
     invoke<void>("sdk_fs_quick_look", { cwd, relPath }),
 
-  // Pi CLI v1.9.1 Native Capabilities (MCP, Skills, Packages, Prompts)
+  // Pi CLI v1.10.0 Native Capabilities (MCP, Skills, Packages, Prompts)
   loadMcpConfig: (cwd?: string | null) =>
     invoke<McpConfigSnapshot>("load_mcp_config", { cwd: cwd ?? null }),
   saveMcpServer: (

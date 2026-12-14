@@ -2,6 +2,15 @@
 
 All notable changes to `pi desktop` are documented in this file.
 
+## [1.10.0] — 2026-12-14 (Pi CLI 1.10.0 Compatibility)
+
+### Added
+- **Pi CLI 1.10.0 Exact Compatibility**: Bumped `piCompatVersion` and verified live against `@earendil-works/pi-coding-agent@1.10.0`, including full support for **GPT-6.3 Astra** (`openai` / `openai-codex`, which disallows `off`/`minimal` thinking levels) and **llama.cpp chat-template thinking levels** (allowing exact template effort levels such as `low` / `medium` / `xhigh` even when the server sets `reasoning = off`).
+- **Live Model Catalog Refresh in Model Selector (`ModelThinkingControl` & `ScopedModelsModal`)**: Opening the model picker or scoped-models dialog now automatically refreshes Pi's live model catalog in the background via `/pi-desktop:refresh-models` (`ctx.modelRegistry.refresh()`), eliminating the RPC startup race condition and long-lived session staleness. Also added an explicit **Refresh models** button right inside the model picker for instant on-demand revalidation against `pi.dev` without restarting the active RPC session.
+
+### Fixed
+- **Stale / Misleading "Up to date" Status in Settings**: Re-checks remote Pi CLI releases automatically when opening Settings (when cached status is > 60s old or previously errored) plus every 2 hours in the background with `Cache-Control: no-cache`, and stops displaying a green "Up to date" badge when a version check failed or has not yet resolved a remote version.
+
 ## [1.9.1] — 2026-12-11 (Pi CLI 1.9.1 Compatibility)
 
 ### Added

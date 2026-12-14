@@ -209,6 +209,11 @@ export const zhCN = {
   "model.reasoning": "推理强度",
   "model.unsupported": "不支持",
   "model.reasoningUnsupportedDesc": "当前模型未开启推理挡位",
+  "model.refreshCatalog": "刷新模型目录",
+  "model.refreshing": "正在刷新模型目录...",
+  "model.count": "{count} 个可用模型",
+  "model.refreshed": "模型目录已刷新（共 {count} 个可用模型）",
+  "model.refreshFailed": "刷新模型目录失败：{error}",
 
   // Settings Modal & Dropdown Options
   "settings.title": "设置",
@@ -555,9 +560,9 @@ export const zhCN = {
   "ext.updatedWhileDisabled": "扩展「{name}」已更新，但当前处于停用状态（按 ⌘⇧E 可重新启用）",
   "ext.updatedWhileSafeMode": "扩展「{name}」已更新，但当前已开启安全模式（按 ⌘⇧E 可关闭）",
 
-  // Extensions & Capabilities Hub (Pi CLI v1.9.1 alignment)
+  // Extensions & Capabilities Hub (Pi CLI v1.10.0 alignment)
   "ext.hubTitle": "扩展与能力",
-  "ext.hubSubtitle": "与 Pi CLI v1.9.1 完全互通 · MCP · Skills · 包 · 提示词模板 · 桌面 SDK",
+  "ext.hubSubtitle": "与 Pi CLI v1.10.0 完全互通 · MCP · Skills · 包 · 提示词模板 · 桌面 SDK",
   "ext.tab.mcp": "MCP",
   "ext.tab.skills": "Skills",
   "ext.tab.packages": "扩展包",
@@ -720,6 +725,7 @@ export const zhCN = {
   "piUpdate.badgeSyncAvailable": "可同步至 v{target}",
   "piUpdate.badgeUpdateAvailable": "新版本 v{target}",
   "piUpdate.badgeUpToDate": "已是最新",
+  "piUpdate.badgeCheckFailed": "检查失败",
   "piUpdate.compatTarget": "桌面端对应：v{version}",
   "piUpdate.latestRemote": "官方最新：v{version}",
   "piUpdate.checkBtn": "检查更新",

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, ChevronDown, RefreshCw, Search } from "lucide-react";
 import { usePiStore } from "../store/usePiStore";
 import type { PiModel, ThinkingLevel } from "../protocol/pi-rpc";
 import { formatTokens } from "../lib/relative-time";
@@ -78,7 +78,9 @@ export const ModelThinkingControl: React.FC = () => {
   const { t } = useI18n();
   const sessionState = usePiStore((s) => s.sessionState);
   const availableModels = usePiStore((s) => s.availableModels);
+  const modelsRefreshing = usePiStore((s) => s.modelsRefreshing);
   const availableThinkingLevels = usePiStore((s) => s.availableThinkingLevels);
+  const refreshAvailableModels = usePiStore((s) => s.refreshAvailableModels);
   const selectModel = usePiStore((s) => s.selectModel);
   const selectThinkingLevel = usePiStore((s) => s.selectThinkingLevel);
 
@@ -101,8 +103,10 @@ export const ModelThinkingControl: React.FC = () => {
     if (open) {
       setQuery("");
       setTimeout(() => searchRef.current?.focus(), 20);
+      // Match Pi TUI `/model`: render cached snapshot immediately and refresh catalog in background
+      void refreshAvailableModels({ force: false, silent: true });
     }
-  }, [open]);
+  }, [open, refreshAvailableModels]);
 
   useEffect(() => {
     if (!open) return;
@@ -131,7 +135,10 @@ export const ModelThinkingControl: React.FC = () => {
     [availableThinkingLevels, supportsOff]
   );
 
-  const supportsReasoning = Boolean(currentModel?.reasoning && dashLevels.length > 0);
+  // Pi 1.10.0: llama.cpp chat-template effort levels turn thinking on even when server sets
+  // `reasoning = off`, and GPT-6.3 Astra exposes `["low", "medium", "high", "xhigh"]` without `"off"`.
+  // Trust Pi's `get_available_thinking_levels` directly whenever non-off levels are available.
+  const supportsReasoning = dashLevels.length > 0;
   const currentDashCount = useMemo(() => {
     if (!supportsReasoning) return 0;
     if (currentLevel === "off") return 0;
@@ -312,6 +319,49 @@ export const ModelThinkingControl: React.FC = () => {
             >
               ^L
             </span>
+          </div>
+
+          {/* Model Catalog Status & Force Refresh Bar */}
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-1.5"
+            style={{
+              borderBottom: "1px solid var(--border-subtle)",
+              background: "var(--bg-surface)",
+            }}
+          >
+            <span
+              className="text-[11px] truncate"
+              style={{ color: "var(--text-tertiary)" }}
+            >
+              {modelsRefreshing
+                ? t("model.refreshing")
+                : t("model.count", { count: availableModels.length })}
+            </span>
+            <button
+              type="button"
+              disabled={modelsRefreshing}
+              onClick={() => void refreshAvailableModels({ force: true, silent: false })}
+              data-testid="refresh-models-btn"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] border-none bg-transparent cursor-pointer transition-colors disabled:opacity-50 shrink-0"
+              style={{ color: "var(--text-secondary)" }}
+              onMouseEnter={(e) => {
+                if (!modelsRefreshing) {
+                  e.currentTarget.style.color = "var(--text-primary)";
+                  e.currentTarget.style.background = "var(--bg-surface-hover)";
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = "var(--text-secondary)";
+                e.currentTarget.style.background = "transparent";
+              }}
+              title={t("model.refreshCatalog")}
+            >
+              <RefreshCw
+                size={11}
+                className={modelsRefreshing ? "animate-spin" : ""}
+              />
+              <span>{t("model.refreshCatalog")}</span>
+            </button>
           </div>
 
           {/* Model List */}

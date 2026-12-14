@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Check, FolderOpen, Search, Shield, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, FolderOpen, RefreshCw, Search, Shield, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
 import { usePiStore } from "../../store/usePiStore";
 import { PI_DEFAULT_HOTKEYS } from "../../protocol/pi-cli-commands";
 import { PI_COMPAT_VERSION } from "../../protocol/pi-rpc";
@@ -191,9 +191,15 @@ export const ForkModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 export const ScopedModelsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { t } = useI18n();
   const availableModels = usePiStore((s) => s.availableModels);
+  const modelsRefreshing = usePiStore((s) => s.modelsRefreshing);
+  const refreshAvailableModels = usePiStore((s) => s.refreshAvailableModels);
   const settings = usePiStore((s) => s.settings);
   const updateSettings = usePiStore((s) => s.updateSettings);
   const reloadRuntime = usePiStore((s) => s.reloadRuntime);
+
+  useEffect(() => {
+    void refreshAvailableModels({ force: false, silent: true });
+  }, [refreshAvailableModels]);
 
   const initialEnabled = useMemo(() => {
     const arr = settings?.user?.enabledModels;
@@ -257,6 +263,21 @@ export const ScopedModelsModal: React.FC<{ onClose: () => void }> = ({ onClose }
               style={{ color: "var(--text-primary)" }}
             />
           </div>
+          <button
+            type="button"
+            disabled={modelsRefreshing}
+            onClick={() => void refreshAvailableModels({ force: true, silent: false })}
+            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] cursor-pointer disabled:opacity-50 shrink-0"
+            style={{
+              background: "var(--bg-surface)",
+              color: "var(--text-secondary)",
+              border: "1px solid var(--border-subtle)",
+            }}
+            title={t("model.refreshCatalog")}
+          >
+            <RefreshCw size={12} className={modelsRefreshing ? "animate-spin" : ""} />
+            <span>{t("model.refreshCatalog")}</span>
+          </button>
           <ActionButton onClick={() => setSelected([])}>{t("scoped.clearAll")}</ActionButton>
         </div>
 

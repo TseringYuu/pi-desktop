@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Pi CLI Compat](https://img.shields.io/badge/Pi%20CLI-v1.9.1-3b82f6.svg)](https://pi.dev)
+[![Pi CLI Compat](https://img.shields.io/badge/Pi%20CLI-v1.10.0-3b82f6.svg)](https://pi.dev)
 [![Platform](https://img.shields.io/badge/macOS-Primary-1f2937.svg)](#pi-cli-compatibility--platform-support)
 
 > **Independent Community Project** — `pi desktop` is an **unofficial**, open-source desktop interface for [**Pi Coding Agent**](https://pi.dev) (`@earendil-works/pi-coding-agent`), built with **Tauri v2 + TypeScript + React 19 + Pi RPC**. It is not affiliated with, sponsored by, or endorsed by Mario Zechner or Earendil Works.
@@ -43,7 +43,7 @@ If you have not installed Pi yet, start at the official site:
 
 | `pi desktop` | Target Pi CLI (`@earendil-works/pi-coding-agent`) | Platform Status |
 |---|---|---|
-| `1.9.1` | `1.9.1` | **macOS** (Primary / Verified: Apple Silicon & Intel) · **Windows & Linux** (Experimental — Rust backend cross-checked in CI; platform PRs welcome) |
+| `1.10.0` | `1.10.0` | **macOS** (Primary / Verified: Apple Silicon & Intel) · **Windows & Linux** (Experimental — Rust backend cross-checked in CI; platform PRs welcome) |
 
 ### macOS Installation & Gatekeeper Note
 
@@ -101,7 +101,7 @@ Download the latest `.dmg` or `.app.tar.gz` from [GitHub Releases](https://githu
 
 ### Prerequisites
 
-- Installed Pi CLI (`pi --version` → `1.9.1`) — see [pi.dev](https://pi.dev)
+- Installed Pi CLI (`pi --version` → `1.10.0`) — see [pi.dev](https://pi.dev)
 - Node.js 22+ & `pnpm`
 - Rust toolchain (`rustc`, `cargo`, `rustfmt`, `clippy`)
 

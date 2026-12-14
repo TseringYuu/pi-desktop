@@ -1,5 +1,5 @@
 /**
- * Canonical Pi CLI v1.9.1 built-in slash commands, hotkeys, and provider catalog.
+ * Canonical Pi CLI v1.10.0 built-in slash commands, hotkeys, and provider catalog.
  * Exact 1:1 parity with `dist/core/slash-commands.js` & `docs/keybindings.md`.
  */
 import type { MessageKey } from "../i18n";
