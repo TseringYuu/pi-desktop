@@ -786,4 +786,17 @@ export const en: Record<MessageKey, string> = {
   "drop.folderInserted": "Inserted folder reference {name}",
   "drop.switchWorkspaceAction": "Switch Workspace",
   "drop.readFailed": "Could not read {name}: {error}",
+
+  // Auto-detect & auto-install Pi CLI on first launch
+  "piInstall.installingTitle": "Installing Pi CLI automatically",
+  "piInstall.installingDesc": "Pi CLI was not found on this machine. Installing the official Pi CLI from pi.dev — the workspace will launch automatically once ready.",
+  "piInstall.failedTitle": "Automatic Pi CLI installation failed",
+  "piInstall.failedDesc": "Check your network or proxy and retry, or run the official command in Terminal and click Re-check.",
+  "piInstall.retryBtn": "Retry Install",
+  "piInstall.recheckBtn": "Re-check",
+  "piInstall.copyCmdBtn": "Copy Command",
+  "piInstall.copiedCmd": "Install command copied",
+  "piInstall.manualHint": "Official manual install command",
+  "piInstall.installedToast": "Automatically installed Pi CLI v{version}",
+  "piInstall.logPlaceholder": "Connecting to official installer...",
 };

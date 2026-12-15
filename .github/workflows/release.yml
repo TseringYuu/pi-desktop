@@ -7,9 +7,24 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.9.1)"
-        required: true
+        description: "Release tag (e.g. v1.10.0; ignored when publish=false)"
+        required: false
+        default: ""
         type: string
+      platform:
+        description: "Target platforms to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+      publish:
+        description: "Publish GitHub Release (uncheck to build downloadable preview artifacts only)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -17,6 +32,7 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS (${{ matrix.target }})
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -102,9 +118,51 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/release/*.dmg
             src-tauri/target/${{ matrix.target }}/release/bundle/release/*.app.tar.gz
 
+  build-windows:
+    name: Build Windows (x64)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-windows-x64
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Windows NSIS & MSI installers
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            src-tauri/target/release/bundle/release/*.exe
+            src-tauri/target/release/bundle/release/*.msi
+            src-tauri/target/release/bundle/release/SHA256SUMS.txt
+
   publish-release:
     name: Publish GitHub Release
-    needs: build-macos
+    if: always() && (github.event_name == 'push' || inputs.publish == true) && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -116,16 +174,21 @@ jobs:
 
       - name: Compute unified SHA256SUMS.txt
         working-directory: release-artifacts
-        run: sha256sum *.dmg *.app.tar.gz > SHA256SUMS.txt
+        run: |
+          shopt -s nullglob
+          sha256sum *.dmg *.app.tar.gz *.exe *.msi > SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          shopt -s nullglob
           gh release create "$RELEASE_TAG" \
             release-artifacts/*.dmg \
             release-artifacts/*.app.tar.gz \
+            release-artifacts/*.exe \
+            release-artifacts/*.msi \
             release-artifacts/SHA256SUMS.txt \
             --title "pi desktop ${RELEASE_TAG}" \
             --generate-notes

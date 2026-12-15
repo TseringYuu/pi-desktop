@@ -32,7 +32,7 @@ import {
 } from "../chat-virtualizer";
 import type { SessionSummary } from "../tauri";
 import { getBlueEnergyStyle } from "../../components/ModelThinkingControl";
-import { resolveLocale, translate } from "../../i18n";
+import { adaptPlatformText, resolveLocale, translate } from "../../i18n";
 import {
   localizeOAuthText,
   localizeProviderName,
@@ -141,10 +141,34 @@ describe("UI helpers, i18n & session organization", () => {
     ).toBe("套餐：pro · 5小时 剩余：80%");
   });
 
-  it("provides safe cross-platform shortcut formatting", () => {
+  it("provides safe cross-platform shortcut formatting and platform text adaptation", () => {
     const sym = getModKeySymbol();
     expect(["⌘", "Ctrl+"]).toContain(sym);
     expect(formatShortcut("K")).toBe(isMacPlatform() ? "⌘K" : "Ctrl+K");
+    expect(
+      adaptPlatformText("切换侧边栏 (⌘B) · 扩展 (⌘⇧E) · 在 Finder 中显示", {
+        isMac: false,
+        isWindows: true,
+      })
+    ).toBe("切换侧边栏 (Ctrl+B) · 扩展 (Ctrl+Shift+E) · 在资源管理器中显示");
+    expect(
+      adaptPlatformText("Reveal in Finder (⌘⇧E)", {
+        isMac: false,
+        isWindows: true,
+      })
+    ).toBe("Reveal in File Explorer (Ctrl+Shift+E)");
+    expect(
+      adaptPlatformText("Reveal in Finder (⌘B)", {
+        isMac: false,
+        isWindows: false,
+      })
+    ).toBe("Reveal in File Manager (Ctrl+B)");
+    expect(
+      adaptPlatformText("在 Finder 中显示 (⌘B)", {
+        isMac: true,
+        isWindows: false,
+      })
+    ).toBe("在 Finder 中显示 (⌘B)");
   });
 
   it("groups sessions by recency and collapses older buckets by default", () => {

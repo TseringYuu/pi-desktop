@@ -1,4 +1,6 @@
-use crate::pi_locator::{build_enriched_path, detect_pi_installation, expand_tilde, get_agent_dir};
+use crate::pi_locator::{
+    build_enriched_path, configure_std_command, detect_pi_installation, expand_tilde, get_agent_dir,
+};
 use base64::Engine;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
@@ -773,16 +775,17 @@ pub fn share_html_via_gist(
         _ => "Pi session export".to_string(),
     };
 
-    let output = Command::new("gh")
+    let mut gh_cmd = Command::new("gh");
+    gh_cmd
         .args(["gist", "create", "--desc", &desc, html_path])
-        .env("PATH", build_enriched_path())
-        .output()
-        .map_err(|e| {
-            format!(
-                "GitHub CLI (`gh`) not available ({}). HTML saved locally at {}",
-                e, html_path
-            )
-        })?;
+        .env("PATH", build_enriched_path());
+    configure_std_command(&mut gh_cmd);
+    let output = gh_cmd.output().map_err(|e| {
+        format!(
+            "GitHub CLI (`gh`) not available ({}). HTML saved locally at {}",
+            e, html_path
+        )
+    })?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -884,8 +887,23 @@ pub fn write_debug_log(content: &str) -> Result<String, String> {
 
 pub fn get_default_workspace() -> String {
     if let Ok(cwd) = std::env::current_dir() {
-        // Avoid defaulting to `/` when launched from macOS Finder
-        if cwd != Path::new("/") && cwd.is_dir() {
+        // Avoid defaulting to `/` on macOS Finder or system/install dirs on Windows shortcuts
+        #[cfg(windows)]
+        let is_system_or_app_dir = {
+            let lower = cwd.to_string_lossy().to_ascii_lowercase();
+            let same_as_exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d == cwd))
+                .unwrap_or(false);
+            same_as_exe_dir
+                || lower.contains("\\windows\\system32")
+                || lower.contains("\\program files")
+                || lower.contains("\\appdata\\local\\pi desktop")
+        };
+        #[cfg(not(windows))]
+        let is_system_or_app_dir = cwd == Path::new("/");
+
+        if !is_system_or_app_dir && cwd.is_dir() {
             return cwd.to_string_lossy().to_string();
         }
     }
@@ -974,7 +992,18 @@ pub fn resolve_local_path(raw: &str, cwd: Option<&str>) -> ResolvedLocalPath {
     {
         let no_host = rest.strip_prefix("localhost").unwrap_or(rest);
         let no_query = no_host.split('?').next().unwrap_or(no_host);
-        percent_decode_utf8(no_query)
+        let raw_decoded = percent_decode_utf8(no_query);
+        // Normalize Windows file URLs (`file:///C:/Users/...` -> `C:/Users/...`)
+        let bytes = raw_decoded.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+        {
+            raw_decoded[1..].to_string()
+        } else {
+            raw_decoded
+        }
     } else {
         trimmed.to_string()
     };
@@ -1020,8 +1049,8 @@ pub fn resolve_local_path(raw: &str, cwd: Option<&str>) -> ResolvedLocalPath {
     }
 }
 
-/// Put a local file or folder onto the macOS clipboard as a native Finder file reference
-/// (so `Cmd+V` pastes the actual file into Finder, Slack, Feishu, WeChat, Mail, etc.).
+/// Put a local file or folder onto the OS clipboard as a native file reference
+/// (so `Cmd+V` / `Ctrl+V` pastes the actual file into Finder, File Explorer, Slack, Feishu, WeChat, etc.).
 pub fn copy_file_to_clipboard(path: &str) -> Result<(), String> {
     let target = Path::new(path.trim());
     if !target.exists() {
@@ -1052,9 +1081,38 @@ pub fn copy_file_to_clipboard(path: &str) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Err("Native file clipboard copy is currently supported on macOS only".to_string())
+        let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        let mut clean_path = canonical.to_string_lossy().to_string();
+        if let Some(stripped) = clean_path.strip_prefix(r"\\?\") {
+            clean_path = stripped.to_string();
+        }
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            "Add-Type -AssemblyName System.Windows.Forms; $c = New-Object System.Collections.Specialized.StringCollection; [void]$c.Add($env:PI_CLIP_PATH); [System.Windows.Forms.Clipboard]::SetFileDropList($c)",
+        ])
+        .env("PI_CLIP_PATH", &clean_path);
+        configure_std_command(&mut cmd);
+        let output = cmd
+            .output()
+            .map_err(|e| format!("Failed invoking PowerShell clipboard helper: {}", e))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "Failed copying file to Windows clipboard".to_string()
+            } else {
+                stderr
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("Native file clipboard copy is supported on macOS and Windows".to_string())
     }
 }
 
@@ -1129,12 +1187,21 @@ mod tests {
         let cwd = tmp.to_string_lossy().to_string();
         let r1 = resolve_local_path("@src/my file.ts:10-20", Some(&cwd));
         assert!(r1.exists && r1.is_file);
-        assert!(r1.path.ends_with("src/my file.ts"));
+        assert!(r1.path.replace('\\', "/").ends_with("src/my file.ts"));
 
-        let file_url = format!("file://{}/src/my%20file.ts#L1-L5", cwd);
+        let cwd_url_part = cwd.replace('\\', "/");
+        let file_url = if cwd_url_part.starts_with('/') {
+            format!("file://{}/src/my%20file.ts#L1-L5", cwd_url_part)
+        } else {
+            format!("file:///{}/src/my%20file.ts#L1-L5", cwd_url_part)
+        };
         let r2 = resolve_local_path(&file_url, None);
         assert!(r2.exists && r2.is_file);
-        assert!(r2.path.ends_with("src/my file.ts"));
+        assert!(r2.path.replace('\\', "/").ends_with("src/my file.ts"));
+
+        // Windows file URL normalization (`file:///C:/Users/...` -> `C:/Users/...`)
+        let win_url = resolve_local_path("file:///C:/Users/demo/app.ts#L42", None);
+        assert_eq!(win_url.path.replace('\\', "/"), "C:/Users/demo/app.ts");
 
         let missing = resolve_local_path("src/missing.ts", Some(&cwd));
         assert!(!missing.exists);

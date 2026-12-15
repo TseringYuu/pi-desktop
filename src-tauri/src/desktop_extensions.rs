@@ -704,7 +704,8 @@ pub fn sdk_fs_stat(cwd: &str, rel_path: &str) -> Result<SdkFsStatResult, String>
 
 pub fn sdk_fs_resolve_reveal_path(cwd: &str, rel_path: Option<&str>) -> Result<String, String> {
     let (_base, canonical, _norm) = resolve_workspace_path(cwd, rel_path)?;
-    Ok(canonical.to_string_lossy().to_string())
+    let clean = crate::pi_locator::strip_windows_verbatim_prefix(canonical);
+    Ok(clean.to_string_lossy().to_string())
 }
 
 pub fn sdk_fs_quick_look(cwd: &str, rel_path: &str) -> Result<(), String> {

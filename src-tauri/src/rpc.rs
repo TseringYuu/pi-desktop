@@ -1,10 +1,10 @@
 use crate::pi_locator::{
-    build_enriched_path, detect_pi_installation, locate_node_binary, locate_pi_binary,
-    resolve_pi_package_dir,
+    build_enriched_path, build_path_for_binary, build_pi_tokio_command, configure_tokio_command,
+    detect_pi_installation, locate_node_binary, locate_pi_binary, resolve_pi_package_dir,
 };
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
@@ -208,9 +208,12 @@ impl RpcManager {
             return Err(format!("Working directory does not exist: {}", cwd));
         }
 
-        let mut cmd = Command::new(&install.binary_path);
+        let mut cmd = build_pi_tokio_command(Path::new(&install.binary_path));
         cmd.current_dir(&cwd_path)
-            .env("PATH", build_enriched_path())
+            .env(
+                "PATH",
+                build_path_for_binary(Path::new(&install.binary_path)),
+            )
             .env("NO_COLOR", "1")
             .arg("--mode")
             .arg("rpc");
@@ -562,6 +565,7 @@ impl RpcManager {
             .ok_or_else(|| "OAuth helper resource not found".to_string())?;
 
         let mut cmd = Command::new(node_bin);
+        configure_tokio_command(&mut cmd);
         cmd.arg(helper)
             .arg(pkg_dir)
             .arg(&provider)

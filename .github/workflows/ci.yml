@@ -75,18 +75,29 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-  rust-windows-check:
-    name: Rust Cross-Platform Check (Windows)
+  rust-windows:
+    name: Rust Backend (Windows Clippy & Tests)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ci-windows
 
-      - name: Cargo check (Windows targets)
+      - name: Rustfmt check
         working-directory: src-tauri
-        run: cargo check --all-targets
+        run: cargo fmt --check
+
+      - name: Clippy (Windows targets, zero warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Cargo tests (Windows)
+        working-directory: src-tauri
+        run: cargo test

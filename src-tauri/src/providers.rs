@@ -1,4 +1,4 @@
-use crate::pi_locator::{build_enriched_path, get_agent_dir};
+use crate::pi_locator::{build_enriched_path, configure_std_command, get_agent_dir};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -126,11 +126,20 @@ fn resolve_command_key(raw: &str) -> Option<String> {
         if trimmed.is_empty() {
             return None;
         }
-        let out = Command::new("/bin/sh")
-            .args(["-c", trimmed])
-            .env("PATH", build_enriched_path())
-            .output()
-            .ok()?;
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", trimmed]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", trimmed]);
+            c
+        };
+        configure_std_command(&mut cmd);
+        let out = cmd.env("PATH", build_enriched_path()).output().ok()?;
         if !out.status.success() {
             return None;
         }

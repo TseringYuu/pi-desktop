@@ -3,6 +3,7 @@ import { Copy, Send, Trash2, X } from "lucide-react";
 import { usePiStore } from "../../store/usePiStore";
 import { PI_COMPAT_VERSION } from "../../protocol/pi-rpc";
 import { backend } from "../../lib/tauri";
+import { formatShiftShortcut } from "../../lib/platform";
 import { useI18n } from "../../i18n";
 
 /**
@@ -77,7 +78,7 @@ export const RpcInspectorDrawer: React.FC = () => {
             onClick={() => setOpen(false)}
             className="p-1.5 rounded border-none bg-transparent cursor-pointer"
             style={{ color: "var(--text-tertiary)" }}
-            title={`${t("common.close")} (⌘⇧D)`}
+            title={`${t("common.close")} (${formatShiftShortcut("D")})`}
           >
             <X size={14} />
           </button>
