@@ -527,6 +527,28 @@ export default function activate(api) {
     }, [modelId, twist, tube, detail]);
 
     useEffect(() => {
+      const onSetView = (e) => {
+        const d = e?.detail;
+        if (!d || typeof d !== "object") return;
+        if (typeof d.shading === "string") setShading(d.shading);
+        if (typeof d.modelId === "string") setModelId(d.modelId);
+        if (
+          typeof d.yaw === "number" ||
+          typeof d.pitch === "number" ||
+          typeof d.zoom === "number"
+        ) {
+          setCamera((prev) => ({
+            yaw: typeof d.yaw === "number" ? d.yaw : prev.yaw,
+            pitch: typeof d.pitch === "number" ? d.pitch : prev.pitch,
+            zoom: typeof d.zoom === "number" ? d.zoom : prev.zoom,
+          }));
+        }
+      };
+      window.addEventListener("pi-3d:set-view", onSetView);
+      return () => window.removeEventListener("pi-3d:set-view", onSetView);
+    }, []);
+
+    useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const draw = () =>
@@ -634,6 +656,7 @@ export default function activate(api) {
                 key: tab.id,
                 type: "button",
                 className: "pi-3d-seg-btn",
+                "data-3d-shading": tab.id,
                 "data-active": shading === tab.id ? "true" : "false",
                 onClick: () => setShading(tab.id),
               },
