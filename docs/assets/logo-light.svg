@@ -1,0 +1,31 @@
+<svg width="178" height="52" viewBox="0 0 178 52" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="pi desktop">
+  <defs>
+    <linearGradient id="pi-mark-light" x1="0" y1="2" x2="42" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14161a" stop-opacity="1" />
+      <stop offset="100%" stop-color="#14161a" stop-opacity="0.68" />
+    </linearGradient>
+  </defs>
+
+  <!-- Abstract geometric 'pi' wordmark (exact geometry from src/components/Logo.tsx) -->
+  <g transform="translate(4, 2) scale(1.333333)">
+    <rect x="3" y="9.5" width="3.2" height="24" rx="0.6" fill="url(#pi-mark-light)" />
+    <path d="M10.4 10.75H14.2C19.25 10.75 22.9 14.05 22.9 18.75C22.9 23.45 19.25 26.75 14.2 26.75H10.4" stroke="url(#pi-mark-light)" stroke-width="3.2" stroke-linecap="butt" />
+    <rect x="31.2" y="10.2" width="3.2" height="18.1" rx="0.6" fill="url(#pi-mark-light)" />
+    <rect x="29.4" y="3.6" width="6.8" height="2.4" rx="1.2" fill="url(#pi-mark-light)" />
+  </g>
+
+  <!-- Hairline divider -->
+  <rect x="70" y="16" width="1" height="19" fill="#101218" fill-opacity="0.18" />
+
+  <!-- Ultra-tracked muted 'desktop' sublogo -->
+  <text
+    x="88"
+    y="26"
+    fill="#6e7781"
+    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Helvetica, Arial, sans-serif"
+    font-size="13.5"
+    font-weight="400"
+    letter-spacing="4.8"
+    dominant-baseline="central"
+  >desktop</text>
+</svg>

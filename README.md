@@ -1,6 +1,12 @@
 <div align="center">
 
-# pi desktop
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg" />
+    <img src="docs/assets/logo-dark.svg" alt="pi desktop" width="178" height="52" />
+  </picture>
+</p>
 
 **Pure, lightweight, native desktop client for Pi CLI**
 
