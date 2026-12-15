@@ -13,6 +13,7 @@ import { Composer } from "../Composer";
 import { ModelThinkingControl } from "../ModelThinkingControl";
 import { SettingsModal } from "../Modals/SettingsModal";
 import { PiInstallOverlay } from "../PiInstallOverlay";
+import { MessageItem } from "../MessageItem";
 import { UserMessageView } from "../message/UserMessageView";
 import { backend, type DragDropEvent } from "../../lib/tauri";
 import { buildComposerFileAttachment } from "../../lib/file-mentions";
@@ -586,5 +587,37 @@ describe("Core UI & Accessibility components", () => {
         recheckPiCli: origRecheck,
       });
     }
+  });
+
+  it("renders compactionSummary as a single collapsed Context Compacted row that expands summary on click", () => {
+    usePiStore.setState({ locale: "zh-CN" });
+
+    render(
+      <MessageItem
+        message={{
+          role: "compactionSummary",
+          summary: "## 关键上下文\n保留了架构设计与最新变更。",
+          tokensBefore: 258514,
+          timestamp: Date.now(),
+        }}
+        toolResultMap={new Map()}
+        activeTools={{}}
+        toolsExpanded={false}
+        nowTick={Date.now()}
+      />
+    );
+
+    const toggleBtn = screen.getByRole("button", { name: "上下文已压缩" });
+    expect(toggleBtn).toBeInTheDocument();
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("保留了架构设计与最新变更。")).not.toBeInTheDocument();
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("保留了架构设计与最新变更。")).toBeInTheDocument();
+    expect(screen.getByText(/压缩前约/)).toBeInTheDocument();
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
   });
 });

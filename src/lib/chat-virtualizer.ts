@@ -57,6 +57,10 @@ export function estimateTranscriptItemHeight(item: TranscriptItem): number {
     return 68 + outLines * 19;
   }
 
+  if (msg.role === "compactionSummary" || msg.role === "branchSummary") {
+    return 36;
+  }
+
   return 76;
 }
 

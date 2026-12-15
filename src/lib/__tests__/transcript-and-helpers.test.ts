@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { AgentMessage, AssistantMessage } from "../../protocol/pi-rpc";
+import type {
+  AgentMessage,
+  AssistantMessage,
+  SessionEntry,
+} from "../../protocol/pi-rpc";
 import {
   decodeFileUriPath,
   extractToolCallTarget,
@@ -20,6 +24,7 @@ import {
   toggleSessionPinned,
 } from "../session-org";
 import {
+  buildDisplayMessagesFromEntries,
   buildTranscriptItems,
   formatToolCallSummary,
   parseThinkingSummary,
@@ -1243,5 +1248,145 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
         "terminated: other side closed (UND_ERR_SOCKET)",
       ]);
     }
+  });
+
+  it("reconstructs full pre-compaction transcript with inline compactionSummary at the trigger point", () => {
+    const entries: SessionEntry[] = [
+      {
+        type: "message",
+        id: "e1",
+        parentId: null,
+        timestamp: "2026-12-15T02:00:00.000Z",
+        message: { role: "system", content: "System prompt", timestamp: 1000 },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-12-15T02:01:00.000Z",
+        message: {
+          role: "user",
+          content: "First prompt before compaction",
+          timestamp: 2000,
+        },
+      },
+      {
+        type: "message",
+        id: "e-alt",
+        parentId: "e2",
+        timestamp: "2026-12-15T02:01:30.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Abandoned sibling branch" }],
+          stopReason: "stop",
+          timestamp: 2500,
+        },
+      },
+      {
+        type: "message",
+        id: "e3",
+        parentId: "e2",
+        timestamp: "2026-12-15T02:02:00.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "tc1", name: "read", arguments: { path: "README.md" } },
+          ],
+          stopReason: "toolUse",
+          timestamp: 3000,
+        },
+      },
+      {
+        type: "message",
+        id: "e4",
+        parentId: "e3",
+        timestamp: "2026-12-15T02:02:05.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "tc1",
+          toolName: "read",
+          content: [{ type: "text", text: "# pi desktop" }],
+          isError: false,
+          timestamp: 3100,
+        },
+      },
+      {
+        type: "message",
+        id: "e5",
+        parentId: "e4",
+        timestamp: "2026-12-15T02:02:10.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Original reply before compaction" }],
+          stopReason: "stop",
+          timestamp: 3200,
+        },
+      },
+      {
+        type: "compaction",
+        id: "e6",
+        parentId: "e5",
+        timestamp: "2026-12-15T02:03:00.000Z",
+        firstKeptEntryId: "e5",
+        tokensBefore: 258514,
+        summary: "## Summary\nPreserved architecture context.",
+      },
+      {
+        type: "message",
+        id: "e7",
+        parentId: "e6",
+        timestamp: "2026-12-15T02:04:00.000Z",
+        message: {
+          role: "user",
+          content: "Continue after compaction",
+          timestamp: 4000,
+        },
+      },
+      {
+        type: "message",
+        id: "e8",
+        parentId: "e7",
+        timestamp: "2026-12-15T02:04:10.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Post-compaction reply" }],
+          stopReason: "stop",
+          timestamp: 4100,
+        },
+      },
+    ];
+
+    expect(buildDisplayMessagesFromEntries(entries, null)).toEqual([]);
+
+    const displayMessages = buildDisplayMessagesFromEntries(entries, "e8");
+    expect(displayMessages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "compactionSummary",
+      "user",
+      "assistant",
+    ]);
+
+    // Sibling branch must not appear
+    expect(JSON.stringify(displayMessages)).not.toContain("Abandoned sibling branch");
+
+    const compactionMsg = displayMessages[4];
+    expect(compactionMsg.role).toBe("compactionSummary");
+    if (compactionMsg.role === "compactionSummary") {
+      expect(compactionMsg.tokensBefore).toBe(258514);
+      expect(compactionMsg.summary).toContain("Preserved architecture context.");
+    }
+
+    // Transcript items split cleanly at the compaction boundary
+    const transcript = buildTranscriptItems(displayMessages, null, false);
+    expect(transcript.map((item) => (item.kind === "assistantTurn" ? "assistantTurn" : item.message.role))).toEqual([
+      "user",
+      "assistantTurn",
+      "compactionSummary",
+      "user",
+      "assistantTurn",
+    ]);
   });
 });

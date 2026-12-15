@@ -2,6 +2,12 @@ import {
   extractAssistantPlainText,
   type AgentMessage,
   type AssistantMessage,
+  type BranchSummaryMessage,
+  type CompactionSummaryMessage,
+  type CustomMessage,
+  type ImageContent,
+  type SessionEntry,
+  type TextContent,
   type ToolCallContent,
 } from "../protocol/pi-rpc";
 
@@ -178,6 +184,105 @@ export function parseThinkingSummary(
     statusTitles: deduped,
     preview,
   };
+}
+
+function parseEntryTimestamp(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+/**
+ * Reconstruct the full chronological display message list along the active branch
+ * (`root -> leafId`) from Pi RPC `get_entries`.
+ *
+ * Unlike `get_messages` (which returns only the LLM's post-compaction context window
+ * and drops pre-compaction messages), walking `entries` preserves all original messages
+ * before compaction and places each `compactionSummary` right where compaction occurred.
+ */
+export function buildDisplayMessagesFromEntries(
+  entries: ReadonlyArray<SessionEntry>,
+  leafId: string | null
+): AgentMessage[] {
+  if (!entries || entries.length === 0 || leafId === null) return [];
+
+  const byId = new Map<string, SessionEntry>();
+  for (const entry of entries) {
+    if (entry && typeof entry.id === "string" && entry.id) {
+      byId.set(entry.id, entry);
+    }
+  }
+
+  let current: SessionEntry | undefined = leafId
+    ? byId.get(leafId)
+    : entries[entries.length - 1];
+  if (!current) {
+    current = entries[entries.length - 1];
+  }
+
+  const branch: SessionEntry[] = [];
+  const visited = new Set<string>();
+  while (current && !visited.has(current.id)) {
+    visited.add(current.id);
+    branch.push(current);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  branch.reverse();
+
+  const messages: AgentMessage[] = [];
+  for (const entry of branch) {
+    if (entry.type === "message") {
+      const msg = entry.message as AgentMessage | undefined;
+      if (!msg || typeof msg !== "object" || msg.role === "system") {
+        continue;
+      }
+      if (
+        (msg.role === "user" ||
+          msg.role === "assistant" ||
+          msg.role === "toolResult") &&
+        (msg as { content?: unknown }).content == null
+      ) {
+        messages.push({ ...msg, content: [] } as AgentMessage);
+      } else {
+        messages.push(msg);
+      }
+    } else if (entry.type === "compaction") {
+      const compactMsg: CompactionSummaryMessage = {
+        role: "compactionSummary",
+        summary: typeof entry.summary === "string" ? entry.summary : "",
+        tokensBefore:
+          typeof entry.tokensBefore === "number" && Number.isFinite(entry.tokensBefore)
+            ? entry.tokensBefore
+            : 0,
+        timestamp: parseEntryTimestamp(entry.timestamp),
+      };
+      messages.push(compactMsg);
+    } else if (entry.type === "branch_summary" && typeof entry.summary === "string" && entry.summary) {
+      const branchMsg: BranchSummaryMessage = {
+        role: "branchSummary",
+        summary: entry.summary,
+        fromId: typeof entry.fromId === "string" ? entry.fromId : null,
+        timestamp: parseEntryTimestamp(entry.timestamp),
+      };
+      messages.push(branchMsg);
+    } else if (entry.type === "custom_message") {
+      const customMsg: CustomMessage = {
+        role: "custom",
+        customType: typeof entry.customType === "string" ? entry.customType : "",
+        content:
+          (entry.content as string | (TextContent | ImageContent)[]) ?? [],
+        display: Boolean(entry.display),
+        details: entry.details,
+        timestamp: parseEntryTimestamp(entry.timestamp),
+      };
+      messages.push(customMsg);
+    }
+  }
+
+  return messages;
 }
 
 /**

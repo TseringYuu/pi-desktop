@@ -18,10 +18,12 @@ import {
   type RpcResponseBase,
   type RpcSessionState,
   type RpcSlashCommand,
+  type SessionEntry,
   type SessionStats,
   type SessionTreeNode,
   type ThinkingLevel,
 } from "../protocol/pi-rpc";
+import { buildDisplayMessagesFromEntries } from "../lib/transcript-turns";
 import {
   applyRpcEventToSlice,
   isSessionRuntimeBusy,
@@ -1025,38 +1027,66 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       if (rid === null) return;
       const { sendRpc } = get();
       try {
-        const [stateData, msgsData, levelsData, statsData, modelsData, cmdsData] =
-          await Promise.all([
-            sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid),
-            sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
-            sendRpc<{ levels: ThinkingLevel[] }>(
-              { type: "get_available_thinking_levels" },
-              45000,
-              rid
-            ),
-            sendRpc<SessionStats>({ type: "get_session_stats" }, 45000, rid),
-            sendRpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
-            sendRpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
-          ]);
+        const [
+          stateData,
+          msgsData,
+          entriesData,
+          levelsData,
+          statsData,
+          modelsData,
+          cmdsData,
+        ] = await Promise.all([
+          sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid),
+          sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
+          sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
+            { type: "get_entries" },
+            45000,
+            rid
+          ).catch(() => null),
+          sendRpc<{ levels: ThinkingLevel[] }>(
+            { type: "get_available_thinking_levels" },
+            45000,
+            rid
+          ),
+          sendRpc<SessionStats>({ type: "get_session_stats" }, 45000, rid),
+          sendRpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
+          sendRpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
+        ]);
 
         const visibleCommands = (cmdsData?.commands ?? []).filter(
           (c) => !c.name.startsWith("pi-desktop:")
         );
-        const filteredMessages = (msgsData?.messages ?? []).filter(
+        const contextMessages = (msgsData?.messages ?? []).filter(
           (m) => m.role !== "system"
         );
+        const entryMessages = entriesData
+          ? buildDisplayMessagesFromEntries(
+              entriesData.entries ?? [],
+              entriesData.leafId ?? null
+            )
+          : [];
+        const filteredMessages =
+          entryMessages.length > 0 ? entryMessages : contextMessages;
         const resolvedLevels = levelsData?.levels?.length
           ? levelsData.levels
           : (["off"] as ThinkingLevel[]);
 
         set((s) => {
           if (s.activeRuntimeId === rid) {
+            const isLiveMidTurn =
+              Boolean(s.sessionState?.isStreaming) ||
+              s.streamingAssistant !== null ||
+              Object.keys(s.activeTools).length > 0;
+            const nextMessages =
+              isLiveMidTurn && s.messages.length > filteredMessages.length
+                ? s.messages
+                : filteredMessages;
             return {
               sessionState: stateData,
               processInfo: s.processInfo
                 ? { ...s.processInfo, sessionPath: stateData.sessionFile ?? null }
                 : s.processInfo,
-              messages: filteredMessages,
+              messages: nextMessages,
               availableThinkingLevels: resolvedLevels,
               sessionStats: statsData,
               availableModels: modelsData?.models ?? [],

@@ -225,6 +225,52 @@ describe("Multi-session runtime reducer & busy detection", () => {
     }).next;
     expect(isSessionRuntimeBusy(compacting)).toBe(true);
 
+    const withPreMsg = {
+      ...compacting,
+      messages: [
+        { role: "user" as const, content: "Original message", timestamp: 100 },
+      ],
+    };
+    const compacted = applyRpcEventToSlice(withPreMsg, {
+      type: "compaction_end",
+      reason: "manual",
+      aborted: false,
+      willRetry: false,
+      result: {
+        summary: "Condensed history summary",
+        firstKeptEntryId: "e1",
+        tokensBefore: 128000,
+      },
+    });
+    expect(isSessionRuntimeBusy(compacted.next)).toBe(false);
+    expect(compacted.compactedTokensBefore).toBe(128000);
+    expect(compacted.next.messages.map((m) => m.role)).toEqual([
+      "user",
+      "compactionSummary",
+    ]);
+    // Duplicate compaction_end with identical summary does not double-append
+    const deduped = applyRpcEventToSlice(compacted.next, {
+      type: "compaction_end",
+      reason: "manual",
+      aborted: false,
+      willRetry: false,
+      result: {
+        summary: "Condensed history summary",
+        firstKeptEntryId: "e1",
+        tokensBefore: 128000,
+      },
+    });
+    expect(deduped.next.messages).toHaveLength(2);
+
+    // Aborted compaction leaves existing messages untouched
+    const abortedCompact = applyRpcEventToSlice(withPreMsg, {
+      type: "compaction_end",
+      reason: "manual",
+      aborted: true,
+      willRetry: false,
+    });
+    expect(abortedCompact.next.messages).toHaveLength(1);
+
     const retrying = applyRpcEventToSlice(base, {
       type: "auto_retry_start",
       attempt: 1,
@@ -516,7 +562,7 @@ describe("Live headless Pi RPC integration", () => {
             records.push(obj);
             if (obj.type === "response") {
               seenResponses++;
-              if (seenResponses >= 6) {
+              if (seenResponses >= 7) {
                 clearTimeout(timer);
                 child.stdin.end();
                 resolve();
@@ -549,6 +595,7 @@ describe("Live headless Pi RPC integration", () => {
           type: "prompt",
           message: '/pi-desktop:refresh-models {"force":false}',
         });
+        send({ id: "t7", type: "get_entries" });
       });
 
       expect(PI_COMPAT_VERSION).toBe("1.10.0");
@@ -564,6 +611,13 @@ describe("Live headless Pi RPC integration", () => {
       expect(byId.get("t4")?.success).toBe(true);
       expect(byId.get("t5")?.success).toBe(true);
       expect(byId.get("t6")?.success).toBe(true);
+      expect(byId.get("t7")?.success).toBe(true);
+      const entriesPayload = byId.get("t7")?.data as {
+        entries?: unknown[];
+        leafId?: string | null;
+      };
+      expect(Array.isArray(entriesPayload?.entries)).toBe(true);
+      expect("leafId" in (entriesPayload ?? {})).toBe(true);
       expect(
         (byId.get("t6")?.data as { disposition?: string } | undefined)
           ?.disposition

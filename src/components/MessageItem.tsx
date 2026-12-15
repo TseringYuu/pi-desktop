@@ -389,13 +389,24 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       const summary = isCompact
         ? (message as CompactionSummaryMessage).summary
         : (message as BranchSummaryMessage).summary;
+      const tokensBefore = isCompact
+        ? (message as CompactionSummaryMessage).tokensBefore
+        : 0;
       const subtitle = isCompact
-        ? t("msg.compactionSummary", {
-            tokens: formatTokens((message as CompactionSummaryMessage).tokensBefore),
-          })
+        ? t("msg.compactionSummary")
         : t("msg.branchSummary");
+      const detailHint =
+        isCompact && tokensBefore > 0
+          ? t("msg.compactionTokens", { tokens: formatTokens(tokensBefore) })
+          : undefined;
 
-      return <SummaryDisclosure subtitle={subtitle} summary={summary} />;
+      return (
+        <SummaryDisclosure
+          subtitle={subtitle}
+          summary={summary}
+          detailHint={detailHint}
+        />
+      );
     }
 
     // 5. Custom Extension Message

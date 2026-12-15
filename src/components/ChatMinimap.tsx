@@ -27,7 +27,7 @@ const SCRUB_COMMIT_INTERVAL_MS = 48;
 interface MinimapEntry {
   index: number;
   key: string;
-  role: "user" | "assistant" | "other";
+  role: "user" | "assistant" | "compaction" | "other";
   widthPct: number;
   preview: string;
   toolCount: number;
@@ -176,17 +176,17 @@ function buildMinimapEntries(items: TranscriptItem[]): MinimapEntry[] {
       };
     }
 
-    const summaryText =
-      msg.role === "compactionSummary"
-        ? (msg as CompactionSummaryMessage).summary
-        : msg.role === "branchSummary"
-        ? (msg as BranchSummaryMessage).summary
-        : "";
+    const isCompaction = msg.role === "compactionSummary";
+    const summaryText = isCompaction
+      ? (msg as CompactionSummaryMessage).summary
+      : msg.role === "branchSummary"
+      ? (msg as BranchSummaryMessage).summary
+      : "";
     return {
       index,
       key: item.key,
-      role: "other",
-      widthPct: 40,
+      role: isCompaction ? "compaction" : "other",
+      widthPct: isCompaction ? 46 : 40,
       preview: extractFirstLines(summaryText || msg.role),
       toolCount: 0,
     };
@@ -740,6 +740,8 @@ const ChatMinimapInner: React.FC<ChatMinimapProps> = ({
               >
                 {hover.entry.role === "user"
                   ? t("minimap.you")
+                  : hover.entry.role === "compaction"
+                  ? t("msg.compactionSummary")
                   : t("minimap.assistant")}
                 <span
                   className="ml-1.5 font-mono tabular-nums"

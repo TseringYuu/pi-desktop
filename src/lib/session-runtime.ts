@@ -366,10 +366,29 @@ export function applyRpcEventToSlice(
     }
 
     case "compaction_end": {
+      const compactedSummary =
+        !event.errorMessage && !event.aborted && event.result
+          ? {
+              role: "compactionSummary" as const,
+              summary: event.result.summary ?? "",
+              tokensBefore: event.result.tokensBefore ?? 0,
+              timestamp: Date.now(),
+            }
+          : null;
+      const lastMsg = slice.messages[slice.messages.length - 1];
+      const alreadyAppended =
+        Boolean(compactedSummary) &&
+        lastMsg?.role === "compactionSummary" &&
+        (lastMsg as { summary?: string }).summary === compactedSummary?.summary;
+
       return {
         next: {
           ...slice,
           compactionReason: null,
+          messages:
+            compactedSummary && !alreadyAppended
+              ? [...slice.messages, compactedSummary]
+              : slice.messages,
           sessionState: slice.sessionState
             ? { ...slice.sessionState, isCompacting: false }
             : slice.sessionState,
