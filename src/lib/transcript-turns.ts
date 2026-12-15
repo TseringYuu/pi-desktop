@@ -221,8 +221,10 @@ export function buildTranscriptItems(
         totalTokens += msg.usage.totalTokens || 0;
         totalCost += msg.usage.cost?.total || 0;
       }
-      if (msg.errorMessage) errorMessages.push(msg.errorMessage);
-      if (msg.stopReason === "aborted") aborted = true;
+      if (isLastMsg && !isTurnInProgress) {
+        if (msg.errorMessage) errorMessages.push(msg.errorMessage);
+        if (msg.stopReason === "aborted") aborted = true;
+      }
 
       const textForCopy = extractAssistantPlainText(msg);
       if (textForCopy) plainParts.push(textForCopy);

@@ -1194,4 +1194,54 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     expect(r2.restored?.files).toHaveLength(1);
     expect(r2.restored?.attachments).toHaveLength(1);
   });
+
+  it("hides transient errors once a turn recovers or while retrying, and keeps final unrecovered errors", () => {
+    const errMsg: AssistantMessage = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage: "terminated: other side closed (UND_ERR_SOCKET)",
+      timestamp: 2000,
+    };
+    const okBefore: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "Starting analysis" }],
+      stopReason: "toolUse",
+      timestamp: 1000,
+    };
+    const okRecovered: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "Completed after retry" }],
+      stopReason: "stop",
+      timestamp: 3000,
+    };
+
+    // 1. Mid-turn error followed by recovery -> error disappears
+    const recoveredItems = buildTranscriptItems(
+      [okBefore, errMsg, okRecovered],
+      null,
+      false
+    );
+    expect(recoveredItems).toHaveLength(1);
+    expect(recoveredItems[0].kind).toBe("assistantTurn");
+    if (recoveredItems[0].kind === "assistantTurn") {
+      expect(recoveredItems[0].errorMessages).toEqual([]);
+    }
+
+    // 2. Error while turn is still actively retrying/busy -> suppressed (retryNotice handles it)
+    const retryingItems = buildTranscriptItems([okBefore, errMsg], null, true);
+    expect(retryingItems).toHaveLength(1);
+    if (retryingItems[0].kind === "assistantTurn") {
+      expect(retryingItems[0].errorMessages).toEqual([]);
+    }
+
+    // 3. Final unrecovered error after turn finishes -> shown cleanly
+    const failedItems = buildTranscriptItems([okBefore, errMsg], null, false);
+    expect(failedItems).toHaveLength(1);
+    if (failedItems[0].kind === "assistantTurn") {
+      expect(failedItems[0].errorMessages).toEqual([
+        "terminated: other side closed (UND_ERR_SOCKET)",
+      ]);
+    }
+  });
 });

@@ -1007,19 +1007,15 @@ export const ChatView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Auto-retry status banner */}
+                {/* Auto-retry status (minimal inline indicator matching tool call rows) */}
                 {retryNotice && (
                   <div
-                    className="my-3 flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[12px]"
-                    style={{
-                      background: "rgba(222, 176, 86, 0.08)",
-                      border: "1px solid rgba(222, 176, 86, 0.28)",
-                      color: "var(--status-warn)",
-                    }}
+                    className="my-1.5 py-1 flex items-center justify-between gap-2 text-[12px] leading-[18px]"
+                    style={{ color: "var(--status-err)" }}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <RotateCcw size={13} className="shrink-0" />
-                      <span className="pi-text-shimmer truncate">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <RotateCcw size={12} className="shrink-0" />
+                      <span className="font-mono truncate">
                         {t("chat.retrying", {
                           attempt: retryNotice.attempt,
                           max: retryNotice.maxAttempts,
@@ -1031,11 +1027,8 @@ export const ChatView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => void abortRetry()}
-                      className="shrink-0 rounded px-2 py-0.5 text-[11px] border-none cursor-pointer"
-                      style={{
-                        background: "var(--bg-surface)",
-                        color: "var(--text-primary)",
-                      }}
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[11px] border-none bg-transparent cursor-pointer transition-colors hover:underline"
+                      style={{ color: "var(--text-tertiary)" }}
                     >
                       {t("chat.abortRetry")}
                     </button>

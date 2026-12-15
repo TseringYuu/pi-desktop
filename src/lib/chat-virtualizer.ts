@@ -33,7 +33,7 @@ export function estimateTranscriptItemHeight(item: TranscriptItem): number {
       }
     }
     if (item.errorMessages.length > 0) {
-      h += item.errorMessages.length * 48;
+      h += item.errorMessages.length * 28;
     }
     return Math.max(56, h);
   }

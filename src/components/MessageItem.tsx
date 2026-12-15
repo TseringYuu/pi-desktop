@@ -132,15 +132,12 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(
           {turn.errorMessages.map((errMsg, idx) => (
             <div
               key={`err-${idx}`}
-              className="mt-2 rounded-lg px-3 py-2 text-[12.5px] flex items-start gap-2"
-              style={{
-                background: "rgba(224, 108, 117, 0.1)",
-                border: "1px solid rgba(224, 108, 117, 0.25)",
-                color: "var(--status-err)",
-              }}
+              data-testid="turn-error-line"
+              className="my-1.5 py-1 flex items-start gap-1.5 text-[12px] leading-[18px] select-text"
+              style={{ color: "var(--status-err)" }}
             >
-              <AlertCircle size={14} className="shrink-0 mt-0.5" />
-              <span className="break-words">{errMsg}</span>
+              <AlertCircle size={12} className="shrink-0 mt-[3px]" />
+              <span className="font-mono break-words min-w-0">{errMsg}</span>
             </div>
           ))}
 
