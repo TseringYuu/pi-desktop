@@ -1,4 +1,4 @@
-# Desktop Extension SDK (v1.1.0)
+# Desktop Extension SDK
 
 `pi desktop` includes an optional, hot-reloading **Desktop Extension SDK** that lets you customize the desktop UI, add panels or status widgets, override CSS tokens, and register desktop slash commands — without forking or rebuilding the application.
 
