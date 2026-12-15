@@ -1,0 +1,316 @@
+/* ==========================================================================
+   Pi Desktop SDK Showcase — Center 3D Modeling Workbench
+   Layout: [ Sidebar (left) ] [ 3D Viewport (center) ] [ Pi Chat (right) ]
+   ========================================================================== */
+
+[data-pi-region="app"] [data-pi-region="main"] {
+  flex: 0 0 404px !important;
+  width: 404px !important;
+  max-width: 430px;
+  min-width: 340px;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+
+/* Keep the right-side Pi co-pilot transcript spacious */
+[data-pi-region="app"] [data-pi-region="chat"] [aria-label="Conversation minimap"] {
+  display: none !important;
+}
+
+.pi-3d-workbench {
+  flex: 1 1 0%;
+  min-width: 420px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(
+      115% 88% at 50% 42%,
+      #141925 0%,
+      #0c0f16 54%,
+      #080a0f 100%
+    );
+  border-left: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.pi-3d-topbar {
+  height: 36px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+  background: rgba(11, 13, 18, 0.84);
+  backdrop-filter: blur(12px);
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.pi-3d-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pi-3d-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #56c4f5;
+  box-shadow: 0 0 10px rgba(86, 196, 245, 0.72);
+  flex-shrink: 0;
+}
+
+.pi-3d-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: #edf1f8;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pi-3d-badge {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  color: #82d4fa;
+  background: rgba(86, 196, 245, 0.11);
+  border: 1px solid rgba(86, 196, 245, 0.22);
+}
+
+.pi-3d-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  gap: 2px;
+}
+
+.pi-3d-seg-btn {
+  border: none;
+  background: transparent;
+  color: rgba(212, 220, 236, 0.68);
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.pi-3d-seg-btn:hover {
+  color: #eef3fb;
+}
+
+.pi-3d-seg-btn[data-active="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.pi-3d-cam-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pi-3d-cam-btn {
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(205, 214, 230, 0.72);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 6.5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.pi-3d-cam-btn:hover {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.pi-3d-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+}
+
+.pi-3d-stage:active {
+  cursor: grabbing;
+}
+
+.pi-3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.pi-3d-outliner {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 176px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: rgba(13, 16, 24, 0.76);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  z-index: 3;
+}
+
+.pi-3d-outliner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(164, 176, 198, 0.68);
+  margin-bottom: 6px;
+}
+
+.pi-3d-node {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(214, 222, 236, 0.72);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pi-3d-node:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #ffffff;
+}
+
+.pi-3d-node[data-active="true"] {
+  background: rgba(86, 196, 245, 0.14);
+  color: #e8f7ff;
+}
+
+.pi-3d-node-tag {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 9.5px;
+  color: rgba(154, 169, 194, 0.62);
+}
+
+.pi-3d-hud-bottom {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: rgba(10, 13, 19, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  color: rgba(176, 188, 208, 0.78);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.pi-3d-inspector {
+  height: 50px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  background: rgba(11, 13, 18, 0.88);
+  flex-shrink: 0;
+  z-index: 4;
+}
+
+.pi-3d-sliders {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pi-3d-slider-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: rgba(184, 194, 212, 0.8);
+  white-space: nowrap;
+}
+
+.pi-3d-slider-field input[type="range"] {
+  width: 66px;
+  height: 3px;
+  accent-color: #56c4f5;
+  cursor: pointer;
+}
+
+.pi-3d-slider-val {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  color: #dce7f8;
+  min-width: 24px;
+  text-align: right;
+}
+
+.pi-3d-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(86, 196, 245, 0.34);
+  background: rgba(86, 196, 245, 0.14);
+  color: #bce8fd;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pi-3d-send-btn:hover {
+  background: rgba(86, 196, 245, 0.22);
+  color: #ffffff;
+}
+
+.pi-3d-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  color: #8ad6fa;
+  background: rgba(86, 196, 245, 0.11);
+  border: 1px solid rgba(86, 196, 245, 0.22);
+}

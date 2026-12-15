@@ -906,7 +906,7 @@ Read `~/.pi/agent/desktop-extensions/SDK.md` and `~/.pi/agent/desktop-extensions
 
 1. Write **plain browser-native ES Modules** (no JSX, no TypeScript syntax, no external npm imports).
 2. Build React UI cleanly using `api.h(tag, props, ...children)` (or `api.React.createElement`), `api.hooks`, and `api.icons`.
-3. Never mutate DOM nodes owned by core components directly; use **UI Slots** (`api.ui.registerSlot`, `api.ui.replaceSlot`, `api.ui.wrapSlot` — including `layout.rightPanel` and `layout.bottomPanel` for side/bottom panels!) and scoped CSS (`api.styles.inject(...)`) targeting documented `[data-pi-region="..."]` / `[data-pi-part="..."]` selectors.
+3. Never mutate DOM nodes owned by core components directly; use **UI Slots** (`api.ui.registerSlot`, `api.ui.replaceSlot`, `api.ui.wrapSlot` — including `layout.centerPanel`, `layout.rightPanel`, and `layout.bottomPanel` for center/side/bottom workbenches!) and scoped CSS (`api.styles.inject(...)`) targeting documented `[data-pi-region="..."]` / `[data-pi-part="..."]` selectors.
 4. Every slot is wrapped in an ErrorBoundary — if an extension throws, `pi desktop` automatically falls back to the built-in component and reports the error in the Extensions Manager (`Cmd+Shift+E` / `/extensions`).
 5. Never write desktop-only data to `~/.pi/agent/settings.json`; use `api.storage.get/set/remove` instead.
 6. **Check `registry.json` when editing existing extensions**: `~/.pi/agent/desktop-extensions/registry.json` stores `{ "safeMode": false, "disabled": [] }`. If the user asks you to update or activate an existing extension whose ID is listed in `disabled` (or if `safeMode` is `true`), inform the user (and remove that specific ID from `disabled` if the user explicitly asked to apply changes to it; never disable `safeMode` without asking).
@@ -943,6 +943,7 @@ export default function activate(api) {
 
 | Slot Name | Location | Props |
 |---|---|---|
+| `layout.centerPanel` | Center workbench panel between left sidebar and right chat column (ideal for 3D viewports, canvases, or editors; pair with CSS narrowing `[data-pi-region="main"]`) | `{ cwd, theme, locale, isAgentBusy }` |
 | `layout.rightPanel` | Docked right-hand side panel (flex sibling to main chat area) | `{ cwd, theme, locale, isAgentBusy }` |
 | `layout.bottomPanel` | Docked bottom panel inside main column (below composer) | `{ cwd, theme, locale, isAgentBusy }` |
 | `header.left` | Top titlebar left (after session title) | `{ cwd, sessionName, isStreaming }` |
@@ -1027,6 +1028,7 @@ Use built-in CSS tokens so extensions look native in both dark and light themes:
 const SDK_DTS: &str = r#"// Pi Desktop Extension SDK v1.1.0 TypeScript Definitions
 
 export type DesktopSlotName =
+  | "layout.centerPanel"
   | "layout.rightPanel"
   | "layout.bottomPanel"
   | "header.left"

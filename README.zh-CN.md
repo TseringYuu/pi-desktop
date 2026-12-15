@@ -70,25 +70,33 @@ pnpm install
 
 ## 开放桌面 SDK
 
-`pi desktop` 内置故障隔离的扩展宿主（`~/.pi/agent/desktop-extensions/`），开放 **21 个 UI 插槽、样式注入、工作区只读文件 API 与自定义斜杠命令**，支持实时热重载与一键安全模式（`⌘⇧E` / `Ctrl+Shift+E`）。你可以直接让 Pi 在不改动应用源码的前提下定制界面：
+`pi desktop` 内置故障隔离的扩展宿主（`~/.pi/agent/desktop-extensions/`），开放 **22 个 UI 插槽（含中央工作台面板）、CSS 主题注入、工作区只读 `api.fs` 与自定义斜杠命令**，支持实时热重载与一键安全模式（`⌘⇧E` / `Ctrl+Shift+E`）。无需修改应用源码，直接向 Pi 描述想法，就能实时将桌面改造成任何专属工作台或皮肤：
 
-```js
-export default function activate(api) {
-  const { h, icons } = api;
+#### 1. 中央 3D 建模工作台（[`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench)）
 
-  api.ui.replaceSlot("chat.scrollToBottom", ({ visible, isAgentBusy, onScrollToBottom }) => {
-    if (!visible && !isAgentBusy) return null;
-    return h(
-      "button",
-      { onClick: onScrollToBottom, className: "my-center-pill" },
-      h(icons.ArrowDown, { size: 14 }),
-      isAgentBusy ? "回复中 · 回到底部" : "回到底部"
-    );
-  });
-}
-```
+通过 `layout.centerPanel` 在界面正中挂载交互式 3D 参数化建模视口（拖拽旋转、缩放、着色 / 线框 / 透视切换、参数滑块与 `/3d` 命令），右侧保留 Pi 对话栏实时联动调参。
 
-详见 [docs/desktop-sdk.md](docs/desktop-sdk.md) 与最小示例 [examples/desktop-extensions/sample-badge](examples/desktop-extensions/sample-badge)。
+<p align="center">
+  <img src="docs/assets/sdk-demo-3d-workbench-zh.png" alt="pi desktop SDK 演示 — 中央 3D 建模工作台" width="100%" />
+</p>
+
+#### 2. 高度自定义皮肤 · 液态玻璃（[`skin-liquid-glass`](examples/desktop-extensions/skin-liquid-glass)）
+
+通过全局样式注入与毛玻璃折射重构整套深色视觉，并利用 `chat.scrollToBottom` + `chat.turnLoading` 插槽将「回到底部」移至居中，在回复进行中于按钮边缘呈现流光加载动效。
+
+<p align="center">
+  <img src="docs/assets/sdk-demo-liquid-glass-zh.png" alt="pi desktop SDK 演示 — 液态玻璃皮肤" width="100%" />
+</p>
+
+#### 3. 高度自定义皮肤 · 暖调纸感工业风（[`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper)）
+
+彻底重构材质与色板——暖白棉纸底色、18px 绘图微点阵、国际橘硬件强调色与顶栏实时模型/开销遥测条；在扩展中心关闭或开启安全模式即瞬间零残留还原。
+
+<p align="center">
+  <img src="docs/assets/sdk-demo-atelier-paper-zh.png" alt="pi desktop SDK 演示 — 暖调纸感工业风皮肤" width="100%" />
+</p>
+
+将 [`examples/desktop-extensions/`](examples/desktop-extensions) 中的任意示例目录复制到 `~/.pi/agent/desktop-extensions/` 即可热加载体验，完整 API 见 [docs/desktop-sdk.md](docs/desktop-sdk.md)。
 
 ---
 

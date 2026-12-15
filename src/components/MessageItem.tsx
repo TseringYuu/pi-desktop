@@ -230,7 +230,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(
 
                     {relativeTime && (
                       <span
-                        className="ml-1 text-[11.5px] tabular-nums"
+                        className="ml-1 text-[11.5px] tabular-nums whitespace-nowrap shrink-0"
                         style={{ color: "var(--text-tertiary)" }}
                         title={formatShortTimestamp(turn.timestamp)}
                       >

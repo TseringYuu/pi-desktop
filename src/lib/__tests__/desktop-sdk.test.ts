@@ -42,6 +42,9 @@ describe("Pi Desktop Extension SDK", () => {
         description: "Centers scroll-to-bottom button with loading border",
       };
       export default function activate(api) {
+        api.ui.registerSlot("layout.centerPanel", () =>
+          api.h("section", { className: "center-workbench" })
+        );
         api.ui.replaceSlot("chat.scrollToBottom", ({ visible, isAgentBusy }) =>
           visible || isAgentBusy ? api.h("button", { className: "centered" }) : null
         );
@@ -67,6 +70,7 @@ describe("Pi Desktop Extension SDK", () => {
     expect(st.extensions[0].status).toBe("active");
     expect(st.extensions[0].meta.name).toBe("Centered Scroll Loader");
     expect(st.extensions[0].meta.version).toBe("1.2.0");
+    expect(st.slots["layout.centerPanel"]).toHaveLength(1);
     expect(st.slots["chat.scrollToBottom"]).toHaveLength(1);
     expect(st.slots["chat.scrollToBottom"][0].kind).toBe("replace");
     expect(st.slots["chat.turnLoading"]).toHaveLength(1);

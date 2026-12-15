@@ -24,9 +24,9 @@ export default function activate(api) {
     name: "wordcount",
     description: "Count messages currently loaded in this conversation",
     run: () => {
-      const state = api.store.getState();
+      const state = api.state.get();
       const count = Array.isArray(state.messages) ? state.messages.length : 0;
-      api.ui.toast(`Current transcript has ${count} messages.`, "info");
+      api.actions.toast(`Current transcript has ${count} messages.`, "info");
     },
   });
 

@@ -474,6 +474,12 @@ export const App: React.FC = () => {
       {/* Left Minimal Sidebar */}
       <Sidebar />
 
+      {/* Center Workbench Panel SDK Slot (3D Studio, Design Canvas, Live Preview, etc.) */}
+      <Slot
+        name="layout.centerPanel"
+        props={{ cwd, theme, locale, isAgentBusy }}
+      />
+
       {/* Main Conversation Column */}
       <main data-pi-region="main" className="flex-1 min-w-0 h-full flex flex-col">
         {/* Ultra-minimal top titlebar / window drag strip — vertically aligned with macOS traffic lights on macOS, compact native bar on Windows/Linux */}

@@ -63,6 +63,7 @@ import {
 } from "./types";
 
 const VALID_SLOTS = new Set<DesktopSlotName>([
+  "layout.centerPanel",
   "layout.rightPanel",
   "layout.bottomPanel",
   "header.left",

@@ -17,7 +17,7 @@ Extensions live in:
 
 ## Quick Start
 
-1. Copy [`examples/desktop-extensions/sample-badge`](../examples/desktop-extensions/sample-badge) into `~/.pi/agent/desktop-extensions/sample-badge/`.
+1. Copy any example from [`examples/desktop-extensions/`](../examples/desktop-extensions) — such as [`studio-3d-workbench`](../examples/desktop-extensions/studio-3d-workbench), [`skin-liquid-glass`](../examples/desktop-extensions/skin-liquid-glass), [`skin-atelier-paper`](../examples/desktop-extensions/skin-atelier-paper), or [`sample-badge`](../examples/desktop-extensions/sample-badge) — into `~/.pi/agent/desktop-extensions/<id>/`.
 2. `pi desktop` automatically detects file changes via its Rust watcher (`pi://desktop-extensions-changed`) and hot-reloads the extension.
 3. Open **Extensions Hub (`⌘⇧E` / `Ctrl+Shift+E`) → Desktop SDK** to toggle extensions, inspect errors, or enable **Safe Mode**.
 
@@ -44,8 +44,8 @@ export default function activate(api) {
     name: "wordcount",
     description: "Show approximate word count of the current transcript",
     run: () => {
-      const messages = api.store.getState().messages;
-      api.ui.toast(`Transcript has ${messages.length} messages`, "info");
+      const messages = api.state.get().messages;
+      api.actions.toast(`Transcript has ${messages.length} messages`, "info");
     },
   });
 
@@ -75,6 +75,7 @@ export default function activate(api) {
 | `composer.above` | Append / Replace | `{ cwd, isStreaming }` | Context chips, active branch banner |
 | `composer.toolbarLeft` | Append / Replace | `{ cwd, isStreaming }` | Extra composer buttons |
 | `composer.toolbarRight` | Append / Replace | `{ cwd, isStreaming }` | Extra composer controls |
+| `layout.centerPanel` | Append | `{ cwd, theme, locale, isAgentBusy }` | Center workbench canvas (3D viewport, design canvas, preview studio) between sidebar and chat |
 | `layout.rightPanel` | Append | `{ cwd, theme, locale, isAgentBusy }` | Dockable file explorer or preview pane |
 | `layout.bottomPanel` | Append | `{ cwd, theme, locale, isAgentBusy }` | Dockable log / task drawer |
 | `overlay.floating` | Append | `{ theme, locale, isAgentBusy }` | Floating HUD widgets |
@@ -86,9 +87,9 @@ export default function activate(api) {
 - `api.h` / `api.React`: React element factory and hooks (`useState`, `useEffect`, `useMemo`, etc.) bound to the host React runtime.
 - `api.ui.registerSlot(name, component, { order? })`: Appends a component to a slot.
 - `api.ui.replaceSlot(name, component, { priority? })`: Replaces a slot's default renderer; receives `DefaultComponent` as a prop so you can wrap or augment the original UI.
-- `api.ui.toast(message, level?)`: Shows a transient toast notification (`"info" | "success" | "warning" | "error"`).
+- `api.actions.toast(message, level?)`: Shows a transient toast notification (`"info" | "success" | "warning" | "error"`).
 - `api.commands.register({ name, description, run })`: Adds a `/command` to the composer autocomplete and slash dispatcher.
-- `api.store`: Read-only access + subscriptions to core UI state (`getState()`, `subscribe()`).
+- `api.state`: Read-only access + subscriptions to core UI state (`get()`, `subscribe()`, `useSelector()`).
 - `api.fs`: Workspace-scoped, read-only filesystem helpers enforced by Rust:
   - `readDir(relPath?, { includeHidden? })`
   - `readFile(relPath, { maxBytes? })`

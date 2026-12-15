@@ -70,25 +70,33 @@ For architecture details, automated tests, and security boundaries, see [docs/ar
 
 ## Open Desktop SDK
 
-`pi desktop` ships with a fault-isolated extension host (`~/.pi/agent/desktop-extensions/`) exposing **21 UI slots, style injection, read-only workspace file APIs, and custom slash commands**, with live hot reload and one-key Safe Mode (`⌘⇧E` / `Ctrl+Shift+E`). Ask Pi to customize the interface directly without ever modifying app source code:
+`pi desktop` ships with a fault-isolated extension host (`~/.pi/agent/desktop-extensions/`) exposing **22 UI slots (including a center workbench panel), CSS theme injection, read-only workspace `api.fs`, and custom slash commands**, with live hot reload and one-key Safe Mode (`⌘⇧E` / `Ctrl+Shift+E`). Describe what you want to Pi — without ever touching app source code — to turn `pi desktop` into any custom workbench or visual skin:
 
-```js
-export default function activate(api) {
-  const { h, icons } = api;
+#### 1. Center 3D Modeling Workbench ([`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench))
 
-  api.ui.replaceSlot("chat.scrollToBottom", ({ visible, isAgentBusy, onScrollToBottom }) => {
-    if (!visible && !isAgentBusy) return null;
-    return h(
-      "button",
-      { onClick: onScrollToBottom, className: "my-center-pill" },
-      h(icons.ArrowDown, { size: 14 }),
-      isAgentBusy ? "Responding · Bottom" : "Scroll to bottom"
-    );
-  });
-}
-```
+Mounts an interactive parametric 3D viewport in `layout.centerPanel` (orbit, zoom, Shaded / Wireframe / X-Ray, live sliders, and `/3d`) while docking Pi chat on the right as a real-time modeling co-pilot.
 
-See [docs/desktop-sdk.md](docs/desktop-sdk.md) and the minimal sample [examples/desktop-extensions/sample-badge](examples/desktop-extensions/sample-badge).
+<p align="center">
+  <img src="docs/assets/sdk-demo-3d-workbench-en.png" alt="pi desktop SDK demo — center 3D modeling workbench" width="100%" />
+</p>
+
+#### 2. Bespoke Skin · Liquid Aurora Glass ([`skin-liquid-glass`](examples/desktop-extensions/skin-liquid-glass))
+
+Transforms the entire shell with layered frosted glassmorphism and replaces `chat.scrollToBottom` + `chat.turnLoading` with a centered glass pill whose border glows while Pi responds.
+
+<p align="center">
+  <img src="docs/assets/sdk-demo-liquid-glass-en.png" alt="pi desktop SDK demo — liquid aurora glass skin" width="100%" />
+</p>
+
+#### 3. Bespoke Skin · Atelier Paper Hardware ([`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper))
+
+Full light-theme material overhaul with warm archival cotton paper, `18px` drafting dot-grid, vermilion hardware accents, and a live header telemetry strip — zero residue when disabled.
+
+<p align="center">
+  <img src="docs/assets/sdk-demo-atelier-paper-en.png" alt="pi desktop SDK demo — atelier paper hardware skin" width="100%" />
+</p>
+
+Copy any folder from [`examples/desktop-extensions/`](examples/desktop-extensions) into `~/.pi/agent/desktop-extensions/` to try it live, or read [docs/desktop-sdk.md](docs/desktop-sdk.md) for the full API reference.
 
 ---
 

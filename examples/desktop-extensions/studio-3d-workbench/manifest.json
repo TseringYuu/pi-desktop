@@ -1,0 +1,7 @@
+{
+  "id": "studio-3d-workbench",
+  "name": "3D Modeling Workbench",
+  "version": "1.0.0",
+  "description": "Mounts an interactive 3D parametric CAD viewport in the center panel with Pi chat docked on the right.",
+  "author": "pi desktop contributors"
+}

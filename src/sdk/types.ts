@@ -25,6 +25,7 @@ import type { VirtualLayout } from "../lib/chat-virtualizer";
 export const DESKTOP_SDK_VERSION = "1.1.0" as const;
 
 export type DesktopSlotName =
+  | "layout.centerPanel"
   | "layout.rightPanel"
   | "layout.bottomPanel"
   | "header.left"
@@ -127,6 +128,7 @@ export interface OverlayFloatingSlotProps {
 }
 
 export interface DesktopSlotPropsMap {
+  "layout.centerPanel": LayoutPanelSlotProps;
   "layout.rightPanel": LayoutPanelSlotProps;
   "layout.bottomPanel": LayoutPanelSlotProps;
   "header.left": HeaderSlotProps;

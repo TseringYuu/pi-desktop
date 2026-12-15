@@ -1,0 +1,154 @@
+/* ==========================================================================
+   Pi Desktop SDK Showcase — Atelier Paper & Hardware Studio Skin
+   Inspired by Braun / Japanese archival print stationery
+   ========================================================================== */
+
+[data-pi-region="app"] {
+  color-scheme: light;
+  --bg-canvas: #f4efe6;
+  --bg-sidebar: #ebe4d7;
+  --bg-surface: #e6dfd1;
+  --bg-surface-hover: #dfd7c6;
+  --bg-surface-active: #d7ceba;
+  --bg-elevated: #faf7f1;
+  --bg-composer: #faf7f1;
+  --bg-code: #ece5d8;
+  --bg-user-bubble: #e8e0d1;
+
+  --session-active-bg: #faf7f1;
+  --session-active-hover-bg: #ffffff;
+  --session-active-border: rgba(26, 24, 21, 0.14);
+  --session-active-shadow: 0 1px 0 rgba(26, 24, 21, 0.08), 0 4px 12px rgba(48, 38, 22, 0.06);
+  --session-active-bar: #df4a24;
+  --session-running-dot: #df4a24;
+
+  --shimmer-base: rgba(124, 115, 102, 0.56);
+  --shimmer-mid: rgba(58, 53, 46, 0.8);
+  --shimmer-highlight: rgba(24, 22, 19, 0.96);
+  --shimmer-strong-base: rgba(90, 82, 72, 0.68);
+  --shimmer-strong-mid: rgba(42, 38, 33, 0.86);
+  --shimmer-strong-highlight: rgba(18, 16, 13, 1);
+
+  --border-subtle: rgba(26, 24, 21, 0.105);
+  --border-medium: rgba(26, 24, 21, 0.175);
+  --border-strong: rgba(26, 24, 21, 0.27);
+
+  --text-primary: #1a1815;
+  --text-secondary: #585249;
+  --text-tertiary: #847b6e;
+  --text-faint: #aca394;
+
+  --accent-solid: #df4a24;
+  --accent-solid-fg: #fdfaf4;
+  --accent-soft: rgba(223, 74, 36, 0.1);
+
+  --energy-track: rgba(26, 24, 21, 0.14);
+  --energy-low: #7a7267;
+  --energy-mid: #c57e22;
+  --energy-high: #d86026;
+  --energy-max: #df4a24;
+
+  --status-ok: #26784f;
+  --status-warn: #b67216;
+  --status-err: #c93b2b;
+  --status-info: #2d5f9e;
+
+  --shadow-popover: 0 12px 32px rgba(45, 36, 22, 0.14), 0 0 0 1px rgba(26, 24, 21, 0.12);
+  --shadow-modal: 0 24px 60px rgba(45, 36, 22, 0.2), 0 0 0 1px rgba(26, 24, 21, 0.12);
+
+  background: var(--bg-canvas) !important;
+  color: var(--text-primary) !important;
+}
+
+[data-pi-region="sidebar"] {
+  background: var(--bg-sidebar) !important;
+  border-right: 1px solid rgba(26, 24, 21, 0.13) !important;
+}
+
+[data-pi-region="header"] {
+  background: rgba(244, 239, 230, 0.88);
+  border-bottom: 1px solid rgba(26, 24, 21, 0.1);
+}
+
+[data-pi-region="chat"] {
+  background-color: var(--bg-canvas) !important;
+  background-image: radial-gradient(rgba(26, 24, 21, 0.095) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+[data-pi-part="composer-card"] {
+  background: #faf7f1 !important;
+  border: 1px solid rgba(26, 24, 21, 0.17) !important;
+  border-radius: 12px !important;
+  box-shadow:
+    0 1px 0 rgba(26, 24, 21, 0.08),
+    0 10px 26px rgba(48, 38, 22, 0.07) !important;
+}
+
+[data-pi-part="user-bubble"] {
+  background: #e9e1d2 !important;
+  border: 1px solid rgba(26, 24, 21, 0.14) !important;
+  border-radius: 12px !important;
+  color: #1a1815 !important;
+  box-shadow: 0 1px 0 rgba(26, 24, 21, 0.06);
+}
+
+[data-pi-region="chat"] pre {
+  background: #ece5d8 !important;
+  border: 1px solid rgba(26, 24, 21, 0.12) !important;
+  border-radius: 8px !important;
+  color: #1d1b18 !important;
+}
+
+.pi-paper-header-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 4px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #2b2722;
+  background: #faf7f1;
+  border: 1px solid rgba(26, 24, 21, 0.15);
+}
+
+.pi-paper-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #df4a24;
+  box-shadow: 0 0 0 2px rgba(223, 74, 36, 0.16);
+}
+
+.pi-paper-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2.5px 9px;
+  border-radius: 5px;
+  background: #faf7f1;
+  border: 1px solid rgba(26, 24, 21, 0.15);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10px;
+  color: #464038;
+  white-space: nowrap;
+}
+
+.pi-paper-hud-sep {
+  width: 1px;
+  height: 11px;
+  background: rgba(26, 24, 21, 0.14);
+}
+
+.pi-paper-hud-val {
+  color: #1a1815;
+  font-weight: 600;
+}
+
+.pi-paper-hud-accent {
+  color: #df4a24;
+  font-weight: 600;
+}
