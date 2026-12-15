@@ -1389,4 +1389,45 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
       "assistantTurn",
     ]);
   });
+
+  it("terminates bare URL autolinks cleanly before CJK punctuation and CJK text without breaking balanced URLs", () => {
+    // Exact bug repro: bare URL followed by Chinese fullwidth comma & prose
+    const html1 = renderMarkdown(
+      "https://docs.example.com，我更新了缓存配置，但为什么部分请求仍然带有自定义头",
+      { breaks: true, fileChips: true }
+    );
+    expect(html1).toContain('href="https://docs.example.com"');
+    expect(html1).toContain(">https://docs.example.com</a>，我更新了缓存配置");
+    expect(html1).not.toContain("docs.example.com%EF%BC%8C");
+
+    // Two bare URLs separated by Chinese enumeration comma & ending period
+    const html2 = renderMarkdown(
+      "请看https://example.com/a、https://example.com/b。说明文字"
+    );
+    expect(html2).toContain('>https://example.com/a</a>、');
+    expect(html2).toContain('>https://example.com/b</a>。说明文字');
+
+    // Fullwidth brackets around bare URL
+    const html3 = renderMarkdown("（https://example.com/docs）和「http://localhost:3000/api」");
+    expect(html3).toContain('（<a href="https://example.com/docs"');
+    expect(html3).toContain('>https://example.com/docs</a>）');
+    expect(html3).toContain('「<a href="http://localhost:3000/api"');
+    expect(html3).toContain('>http://localhost:3000/api</a>」');
+
+    // Balanced ASCII parentheses preserved (e.g. Wikipedia), unbalanced trailing paren stripped
+    const html4 = renderMarkdown(
+      "See (https://en.wikipedia.org/wiki/Rust_(programming_language))."
+    );
+    expect(html4).toContain(
+      'href="https://en.wikipedia.org/wiki/Rust_(programming_language)"'
+    );
+    expect(html4).toContain(
+      ">https://en.wikipedia.org/wiki/Rust_(programming_language)</a>)."
+    );
+
+    // Explicit Markdown links remain untouched
+    const html5 = renderMarkdown("[示例文档](https://docs.example.com)");
+    expect(html5).toContain('href="https://docs.example.com"');
+    expect(html5).toContain(">示例文档</a>");
+  });
 });

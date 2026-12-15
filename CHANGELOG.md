@@ -2,14 +2,22 @@
 
 All notable changes to `pi desktop` are documented in this file.
 
-## [1.10.0] — 2026-12-14 (Pi CLI 1.10.0 Compatibility)
+## [1.10.0] — 2026-12-15 (Pi CLI 1.10.0 Compatibility)
 
 ### Added
-- **Pi CLI 1.10.0 Exact Compatibility**: Bumped `piCompatVersion` and verified live against `@earendil-works/pi-coding-agent@1.10.0`, including full support for **GPT-6.3 Astra** (`openai` / `openai-codex`, which disallows `off`/`minimal` thinking levels) and **llama.cpp chat-template thinking levels** (allowing exact template effort levels such as `low` / `medium` / `xhigh` even when the server sets `reasoning = off`).
-- **Live Model Catalog Refresh in Model Selector (`ModelThinkingControl` & `ScopedModelsModal`)**: Opening the model picker or scoped-models dialog now automatically refreshes Pi's live model catalog in the background via `/pi-desktop:refresh-models` (`ctx.modelRegistry.refresh()`), eliminating the RPC startup race condition and long-lived session staleness. Also added an explicit **Refresh models** button right inside the model picker for instant on-demand revalidation against `pi.dev` without restarting the active RPC session.
+- **Zero-Prerequisite Auto-Install for Pi CLI**: Automatically detects local Pi CLI on first launch and installs the official Pi CLI + managed Node runtime with live streaming progress when missing (`PiInstallOverlay`).
+- **Pi CLI 1.10.0 Exact Compatibility**: Bumped `piCompatVersion` and verified live against `@earendil-works/pi-coding-agent@1.10.0`, including full support for **GPT-6.3 Astra** (`openai` / `openai-codex`) and **llama.cpp chat-template thinking levels**.
+- **Live Model Catalog Refresh (`ModelThinkingControl` & `ScopedModelsModal`)**: Opening the model picker or scoped-models dialog automatically refreshes Pi's live model catalog via `/pi-desktop:refresh-models`, with an explicit on-demand **Refresh models** button.
+- **Full Per-Session & New-Session Draft Isolation (`session-drafts.ts`)**: Each existing session and unsaved new session independently preserves and persists composer text, attached files/images, workspace (`cwd`), model, thinking level, and undo history across session switches and restarts.
+- **Full Pre-Compaction History & Inline Collapsible Compaction Row**: Reconstructs the active branch via native Pi RPC `get_entries` so all original pre-compaction messages remain visible, with a clean single-line collapsible `Context compacted` / `上下文已压缩` divider at the exact compaction trigger point.
+- **Open Desktop SDK Center Workbench Slot (`layout.centerPanel`) & Live Examples**: Expanded the fault-isolated Desktop SDK to 22 UI slots, adding runnable drop-in examples [studio-3d-workbench](examples/desktop-extensions/studio-3d-workbench) (center 3D modeling workbench) and [skin-atelier-paper](examples/desktop-extensions/skin-atelier-paper) (warm archival paper hardware skin).
+- **Cross-Platform Foundations (Windows / Linux Experimental)**: Added cross-platform process launching, Windows installer scaffolding (`scripts/build-windows.ps1`), and multi-OS CI gates to welcome community maintenance alongside the official macOS release.
 
 ### Fixed
-- **Stale / Misleading "Up to date" Status in Settings**: Re-checks remote Pi CLI releases automatically when opening Settings (when cached status is > 60s old or previously errored) plus every 2 hours in the background with `Cache-Control: no-cache`, and stops displaying a green "Up to date" badge when a version check failed or has not yet resolved a remote version.
+- **Bare URL Autolink Boundary with CJK Punctuation & Prose**: Overrode `marked`'s GFM URL tokenizer so bare URLs stop cleanly before Chinese/fullwidth punctuation (`，。、；：！？（）「」`) and CJK text without swallowing the rest of the sentence, while preserving balanced ASCII parentheses and explicit Markdown links.
+- **Busy Composer Action Button & Hover Options**: Replaced the dual Stop + Send buttons during an active run with a single unified `32×32` circular button that switches cleanly from a refined rounded squircle Stop icon to Send when typing, revealing a hover menu for **Steer**, **Queue**, and **Stop current task**.
+- **Recovered Turn Errors & Minimal Error Styling**: Suppressed intermediate retry/socket errors once a turn recovers (or while retrying) and restyled unrecovered turn errors as compact red inline lines.
+- **Scroll-to-Bottom Button & Stale Settings Update Badge**: Fixed virtualized scroll-to-bottom behavior and ensured Settings revalidates remote Pi CLI releases instead of showing a misleading "Up to date" badge on failed checks.
 
 ## [1.9.1] — 2026-12-11 (Pi CLI 1.9.1 Compatibility)
 

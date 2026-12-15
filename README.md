@@ -13,7 +13,7 @@
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Supports Pi CLI](https://img.shields.io/badge/Supports%20Pi%20CLI-v1.10.0-3b82f6.svg)](https://pi.dev)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-1f2937.svg)](#download--install)
+[![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#download--install)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -25,17 +25,13 @@
   <img src="docs/assets/preview-en.png" alt="pi desktop dark full-window interface" width="100%" />
 </p>
 
-<p align="center">
-  <sub><a href="https://YOUR_WEBSITE_URL">▶ Watch the full 60fps demo video on the website →</a></sub>
-</p>
-
 ---
 
 ## Download & Install
 
-- **macOS (Apple Silicon / Intel)** & **Windows (x64)**: Download the installer (`.dmg` / `.exe` / `.msi`, with `SHA256SUMS.txt` checksums) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
-- **Linux**: Experimental support (build from source).
+- **macOS (Apple Silicon / Intel)**: Download the `.dmg` installer (with `SHA256SUMS.txt` checksums) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
 - **Out of the box**: Automatically detects local [**Pi CLI**](https://pi.dev) on first launch; if not installed yet, automatically installs the official Pi CLI and required runtime with zero manual setup.
+- **Windows & Linux (Community / Experimental)**: `pi desktop` launches first on macOS. Cross-platform Rust/Tauri foundations, CI checks, and build scripts for Windows and Linux are already in the repository — community testing, packaging, and PRs are warmly welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 > Before Apple notarization is enabled, if macOS Gatekeeper warns on first launch, run:
 >

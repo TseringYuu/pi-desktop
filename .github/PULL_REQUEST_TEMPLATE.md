@@ -11,5 +11,5 @@
 
 ## Verification
 
-- [ ] `pnpm typecheck && pnpm build && pnpm test`
-- [ ] `cd src-tauri && cargo clippy --all-targets -- -D warnings && cargo test`
+- [ ] `pnpm lint && pnpm typecheck && pnpm build && pnpm test`
+- [ ] `cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`

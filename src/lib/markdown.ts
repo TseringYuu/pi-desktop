@@ -92,6 +92,46 @@ const INLINE_FILE_ICON_SVG =
 const INLINE_FOLDER_ICON_SVG =
   '<svg class="pi-inline-file-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
 
+/**
+ * Matches bare autolinks strictly within ASCII URL characters so CJK prose and
+ * fullwidth punctuation (`，。、；：！？（）【】《》「」『』`) immediately terminate
+ * the link instead of being swallowed by marked's default `[^\s<]*` GFM rule.
+ */
+const BARE_URL_RE =
+  /^(?:((?:https?|ftp):\/\/)(?:\[[0-9a-fA-F:]+\]|(?:[a-zA-Z0-9-]+\.)*[a-zA-Z0-9-]+)(?::\d{1,5})?(?:[/?#][^\s<>"'`\u0080-\uFFFF]*)?|(www\.)[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?(?:[/?#][^\s<>"'`\u0080-\uFFFF]*)?|([A-Za-z0-9._+-]+@[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]+)+))/i;
+
+function trimBareUrlTrailing(rawUrl: string): string {
+  let url = rawUrl;
+  while (url.length > 0) {
+    const prev = url;
+    // Strip standard trailing prose punctuation
+    url = url.replace(/[.,:;!?*~]+$/, "");
+    // Strip unmatched closing brackets/parentheses while preserving balanced ones (e.g. Wikipedia URLs)
+    const pairs: Array<[string, string]> = [
+      ["(", ")"],
+      ["[", "]"],
+      ["{", "}"],
+    ];
+    for (const [openCh, closeCh] of pairs) {
+      while (url.endsWith(closeCh)) {
+        let opens = 0;
+        let closes = 0;
+        for (let i = 0; i < url.length; i++) {
+          if (url[i] === openCh) opens++;
+          else if (url[i] === closeCh) closes++;
+        }
+        if (closes > opens) {
+          url = url.slice(0, -1);
+        } else {
+          break;
+        }
+      }
+    }
+    if (url === prev) break;
+  }
+  return url;
+}
+
 interface PiFileMentionToken {
   type: "piFileMention";
   raw: string;
@@ -153,6 +193,36 @@ function createMarkedInstance(breaks: boolean, fileChips: boolean): Marked {
   const instance = new Marked({
     gfm: true,
     breaks,
+    tokenizer: {
+      url(src: string) {
+        const cap = BARE_URL_RE.exec(src);
+        if (!cap) return undefined;
+
+        const isEmail = Boolean(cap[3]);
+        const raw = isEmail ? cap[0] : trimBareUrlTrailing(cap[0]);
+        if (!raw) return undefined;
+
+        const href = isEmail
+          ? `mailto:${raw}`
+          : cap[2]
+          ? `http://${raw}`
+          : raw;
+
+        return {
+          type: "link",
+          raw,
+          text: raw,
+          href,
+          tokens: [
+            {
+              type: "text",
+              raw,
+              text: raw,
+            },
+          ],
+        };
+      },
+    },
     renderer: {
       ...renderer,
       code({ text, lang }: { text: string; lang?: string }) {

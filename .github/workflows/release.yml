@@ -12,14 +12,14 @@ on:
         default: ""
         type: string
       platform:
-        description: "Target platforms to build"
+        description: "Target platforms to build (tag pushes publish macOS; Windows is experimental opt-in)"
         required: false
-        default: "all"
+        default: "macos"
         type: choice
         options:
+          - macos
           - all
           - windows
-          - macos
       publish:
         description: "Publish GitHub Release (uncheck to build downloadable preview artifacts only)"
         required: false
@@ -119,8 +119,8 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/release/*.app.tar.gz
 
   build-windows:
-    name: Build Windows (x64)
-    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    name: Build Windows (x64, Experimental)
+    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

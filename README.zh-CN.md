@@ -13,7 +13,7 @@
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![支持 Pi CLI](https://img.shields.io/badge/%E6%94%AF%E6%8C%81%20Pi%20CLI-v1.10.0-3b82f6.svg)](https://pi.dev)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-1f2937.svg)](#下载与安装)
+[![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#下载与安装)
 
 [English](README.md) · **简体中文**
 
@@ -25,17 +25,13 @@
   <img src="docs/assets/preview-zh.png" alt="pi desktop 纯深色全景实机界面" width="100%" />
 </p>
 
-<p align="center">
-  <sub><a href="https://YOUR_WEBSITE_URL">▶ 前往官网观看 60fps 完整演示视频 →</a></sub>
-</p>
-
 ---
 
 ## 下载与安装
 
-- **macOS（Apple Silicon / Intel）** 与 **Windows（x64）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载安装包（`.dmg` / `.exe` / `.msi`，附 `SHA256SUMS.txt` 校验）即可使用。
-- **Linux**：提供实验性支持（从源码构建）。
+- **macOS（Apple Silicon / Intel）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载 `.dmg` 安装包（附 `SHA256SUMS.txt` 校验）即可使用。
 - **开箱即用**：首次启动时自动检测本机是否已安装 [**Pi CLI**](https://pi.dev)；若尚未安装，将自动为你安装官方 Pi CLI 及所需运行时，无需手动配置环境。
+- **Windows / Linux（实验性 · 欢迎社区共建）**：当前首发正式支持 macOS；仓库已内置 Windows 与 Linux 的跨平台构建脚本与 CI 校验，非常欢迎社区开发者共同完善 Windows 与 Linux 的适配、签名与打包生态，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 > macOS 公证接入前，首次打开如遇 Gatekeeper 提示，执行以下命令放行：
 >

@@ -33,6 +33,14 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 
 All checks above must pass with zero warnings before opening a pull request.
 
+## Help Wanted: Windows & Linux Ecosystem
+
+`pi desktop` officially ships on **macOS** first, while cross-platform Rust/Tauri foundations, CI checks, and Windows build scripts (`scripts/build-windows.ps1`, `scripts/dev.ps1`) are already in place. Community contributions are especially welcome for:
+
+- **Windows**: real-machine QA across Windows 10/11 (PowerShell / WSL / npm shims / WebView2 / file drag-and-drop), installer UX, and code-signing workflows.
+- **Linux**: native packaging (`.AppImage` / `.deb` / `.rpm`), Wayland/X11 window chrome polish, file manager reveal (`xdg-open`), and clipboard file support.
+- **Desktop SDK Extensions**: creative workbenches, themes, and workflow plugins under `examples/desktop-extensions/`.
+
 ## Pull Request Guidelines
 
 - Keep PRs focused on a single feature or bug fix.
