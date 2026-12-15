@@ -11,17 +11,28 @@ function fmtK(n) {
   return String(Math.round(n));
 }
 
+const THINKING_ZH = {
+  off: "关",
+  minimal: "极简",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "极高",
+  max: "最大",
+};
+
 export default function activate(api) {
   const { h, hooks } = api;
 
-  api.ui.registerSlot("header.center", () =>
-    h(
+  api.ui.registerSlot("header.center", () => {
+    const isZh = hooks.useSelector((s) => s.locale === "zh-CN");
+    return h(
       "span",
       { className: "pi-paper-header-tag" },
       h("span", { className: "pi-paper-led" }),
-      h("span", null, "ATELIER · PAPER 01")
-    )
-  );
+      h("span", null, isZh ? "纸感工坊 · 01" : "ATELIER · PAPER 01")
+    );
+  });
 
   api.ui.registerSlot("header.right", () => {
     const snap = hooks.useSelector((s) => ({
@@ -31,6 +42,10 @@ export default function activate(api) {
       cost: s.sessionStats?.cost || 0,
       isZh: s.locale === "zh-CN",
     }));
+
+    const thinkingLabel = snap.isZh
+      ? THINKING_ZH[snap.thinking] || String(snap.thinking)
+      : String(snap.thinking).toUpperCase();
 
     return h(
       "div",
@@ -42,7 +57,7 @@ export default function activate(api) {
         "span",
         null,
         snap.isZh ? "思考 " : "THINK ",
-        h("span", { className: "pi-paper-hud-accent" }, String(snap.thinking).toUpperCase())
+        h("span", { className: "pi-paper-hud-accent" }, thinkingLabel)
       ),
       h("span", { className: "pi-paper-hud-sep" }),
       h("span", null, `${fmtK(snap.tokens)} tok`),

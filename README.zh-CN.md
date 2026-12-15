@@ -80,15 +80,7 @@ pnpm install
   <img src="docs/assets/sdk-demo-3d-workbench-zh.png" alt="pi desktop SDK 演示 — 中央 3D 建模工作台" width="100%" />
 </p>
 
-#### 2. 高度自定义皮肤 · 液态玻璃（[`skin-liquid-glass`](examples/desktop-extensions/skin-liquid-glass)）
-
-通过全局样式注入与毛玻璃折射重构整套深色视觉，并利用 `chat.scrollToBottom` + `chat.turnLoading` 插槽将「回到底部」移至居中，在回复进行中于按钮边缘呈现流光加载动效。
-
-<p align="center">
-  <img src="docs/assets/sdk-demo-liquid-glass-zh.png" alt="pi desktop SDK 演示 — 液态玻璃皮肤" width="100%" />
-</p>
-
-#### 3. 高度自定义皮肤 · 暖调纸感工业风（[`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper)）
+#### 2. 高度自定义皮肤 · 暖调纸感工业风（[`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper)）
 
 彻底重构材质与色板——暖白棉纸底色、18px 绘图微点阵、国际橘硬件强调色与顶栏实时模型/开销遥测条；在扩展中心关闭或开启安全模式即瞬间零残留还原。
 

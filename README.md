@@ -80,15 +80,7 @@ Mounts an interactive parametric 3D viewport in `layout.centerPanel` (orbit, zoo
   <img src="docs/assets/sdk-demo-3d-workbench-en.png" alt="pi desktop SDK demo — center 3D modeling workbench" width="100%" />
 </p>
 
-#### 2. Bespoke Skin · Liquid Aurora Glass ([`skin-liquid-glass`](examples/desktop-extensions/skin-liquid-glass))
-
-Transforms the entire shell with layered frosted glassmorphism and replaces `chat.scrollToBottom` + `chat.turnLoading` with a centered glass pill whose border glows while Pi responds.
-
-<p align="center">
-  <img src="docs/assets/sdk-demo-liquid-glass-en.png" alt="pi desktop SDK demo — liquid aurora glass skin" width="100%" />
-</p>
-
-#### 3. Bespoke Skin · Atelier Paper Hardware ([`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper))
+#### 2. Bespoke Skin · Atelier Paper Hardware ([`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper))
 
 Full light-theme material overhaul with warm archival cotton paper, `18px` drafting dot-grid, vermilion hardware accents, and a live header telemetry strip — zero residue when disabled.
 

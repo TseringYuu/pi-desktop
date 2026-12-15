@@ -17,7 +17,7 @@ Extensions live in:
 
 ## Quick Start
 
-1. Copy any example from [`examples/desktop-extensions/`](../examples/desktop-extensions) — such as [`studio-3d-workbench`](../examples/desktop-extensions/studio-3d-workbench), [`skin-liquid-glass`](../examples/desktop-extensions/skin-liquid-glass), [`skin-atelier-paper`](../examples/desktop-extensions/skin-atelier-paper), or [`sample-badge`](../examples/desktop-extensions/sample-badge) — into `~/.pi/agent/desktop-extensions/<id>/`.
+1. Copy any example from [`examples/desktop-extensions/`](../examples/desktop-extensions) — such as [`studio-3d-workbench`](../examples/desktop-extensions/studio-3d-workbench), [`skin-atelier-paper`](../examples/desktop-extensions/skin-atelier-paper), or [`sample-badge`](../examples/desktop-extensions/sample-badge) — into `~/.pi/agent/desktop-extensions/<id>/`.
 2. `pi desktop` automatically detects file changes via its Rust watcher (`pi://desktop-extensions-changed`) and hot-reloads the extension.
 3. Open **Extensions Hub (`⌘⇧E` / `Ctrl+Shift+E`) → Desktop SDK** to toggle extensions, inspect errors, or enable **Safe Mode**.
 

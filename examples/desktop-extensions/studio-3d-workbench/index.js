@@ -651,7 +651,7 @@ export default function activate(api) {
               className: "pi-3d-cam-btn",
               onClick: () => setCamera({ yaw: -0.58, pitch: 0.44, zoom: 1.06 }),
             },
-            "ISO"
+            isZh ? "等轴" : "ISO"
           ),
           h(
             "button",
@@ -715,9 +715,17 @@ export default function activate(api) {
         h(
           "div",
           { className: "pi-3d-hud-bottom" },
-          h("span", null, `${triCount.toLocaleString()} tris`),
+          h(
+            "span",
+            null,
+            isZh ? `${triCount.toLocaleString()} 三角面` : `${triCount.toLocaleString()} tris`
+          ),
           h("span", null, "·"),
-          h("span", null, `${vertCount.toLocaleString()} verts`),
+          h(
+            "span",
+            null,
+            isZh ? `${vertCount.toLocaleString()} 顶点` : `${vertCount.toLocaleString()} verts`
+          ),
           h("span", null, "·"),
           h("span", null, isZh ? "左键旋转 · 滚轮缩放" : "Drag to orbit · Scroll to zoom")
         )
@@ -789,9 +797,14 @@ export default function activate(api) {
 
   api.ui.registerSlot("layout.centerPanel", (props) => h(WorkbenchPanel, props));
 
-  api.ui.registerSlot("header.right", () =>
-    h("span", { className: "pi-3d-header-pill" }, "CAD Sync")
-  );
+  api.ui.registerSlot("header.right", () => {
+    const isZh = api.state.get().locale === "zh-CN";
+    return h(
+      "span",
+      { className: "pi-3d-header-pill" },
+      isZh ? "CAD 同步" : "CAD Sync"
+    );
+  });
 
   api.commands.register({
     name: "3d",
