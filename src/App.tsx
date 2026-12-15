@@ -6,10 +6,12 @@ import { ChatView } from "./components/ChatView";
 import { Composer } from "./components/Composer";
 import { ExtensionUIDialog } from "./components/ExtensionUIDialog";
 import { BootSplash } from "./components/BootSplash";
+import { PiInstallOverlay } from "./components/PiInstallOverlay";
 import { ContextMenuHost } from "./components/ui/ContextMenu";
 import { FileDropOverlay } from "./components/FileDropOverlay";
 import { basename } from "./lib/relative-time";
 import { matchesPiAction } from "./lib/keybindings";
+import { isMacPlatform } from "./lib/platform";
 import { backend, isTauriRuntime } from "./lib/tauri";
 import { translate, useI18n } from "./i18n";
 import { Slot, useExtensionHostStore } from "./sdk";
@@ -474,21 +476,24 @@ export const App: React.FC = () => {
 
       {/* Main Conversation Column */}
       <main data-pi-region="main" className="flex-1 min-w-0 h-full flex flex-col">
-        {/* Ultra-minimal top titlebar / window drag strip — vertically aligned with macOS traffic lights (14.5pt center) */}
+        {/* Ultra-minimal top titlebar / window drag strip — vertically aligned with macOS traffic lights on macOS, compact native bar on Windows/Linux */}
         <header
           data-pi-region="header"
           data-tauri-drag-region
           className="shrink-0 select-none"
           style={{
-            height: `${Math.max(36 / uiZoom, 32)}px`,
+            height: isMacPlatform() ? `${Math.max(36 / uiZoom, 32)}px` : "38px",
           }}
         >
           <div
             data-tauri-drag-region
             className="flex items-center justify-between pr-4"
             style={{
-              height: `${29 / uiZoom}px`,
-              paddingLeft: sidebarOpen ? "14px" : `${Math.round(78 / uiZoom)}px`,
+              height: isMacPlatform() ? `${29 / uiZoom}px` : "100%",
+              paddingLeft:
+                !isMacPlatform() || sidebarOpen
+                  ? "14px"
+                  : `${Math.round(78 / uiZoom)}px`,
             }}
           >
             <div className="flex items-center gap-1.5 min-w-0">
@@ -714,6 +719,9 @@ export const App: React.FC = () => {
           )}
         </Suspense>
       )}
+
+      {/* Auto-install Pi CLI onboarding overlay when Pi is missing */}
+      <PiInstallOverlay />
 
       {/* Animated wordmark boot splash (dissolves once Pi runtime is ready) */}
       <BootSplash />

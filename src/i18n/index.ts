@@ -4,6 +4,7 @@ import { translate, type MessageKey } from "./core";
 
 export {
   LOCALE_STORAGE_KEY,
+  adaptPlatformText,
   loadSavedLocaleSetting,
   resolveLocale,
   translate,

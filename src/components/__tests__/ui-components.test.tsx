@@ -12,6 +12,7 @@ import { FileDropOverlay } from "../FileDropOverlay";
 import { Composer } from "../Composer";
 import { ModelThinkingControl } from "../ModelThinkingControl";
 import { SettingsModal } from "../Modals/SettingsModal";
+import { PiInstallOverlay } from "../PiInstallOverlay";
 import { UserMessageView } from "../message/UserMessageView";
 import { backend, type DragDropEvent } from "../../lib/tauri";
 import { buildComposerFileAttachment } from "../../lib/file-mentions";
@@ -515,6 +516,75 @@ describe("Core UI & Accessibility components", () => {
       expect(screen.getByText("检查失败")).toBeInTheDocument();
     } finally {
       usePiStore.setState({ checkPiUpdate: origCheckPi });
+    }
+  });
+
+  it("renders PiInstallOverlay during auto-install and exposes retry / recheck recovery on failure", () => {
+    const installMock = vi.fn().mockResolvedValue(undefined);
+    const recheckMock = vi.fn().mockResolvedValue(undefined);
+    const origInstall = usePiStore.getState().installPiCli;
+    const origRecheck = usePiStore.getState().recheckPiCli;
+
+    try {
+      // Hidden when Pi CLI is already present
+      usePiStore.setState({
+        locale: "zh-CN",
+        piMissing: false,
+        piInstalling: false,
+        piInstallLogs: [],
+        piInstallError: null,
+        installPiCli: installMock,
+        recheckPiCli: recheckMock,
+      });
+
+      const { rerender } = render(<PiInstallOverlay />);
+      expect(screen.queryByTestId("pi-install-overlay")).not.toBeInTheDocument();
+
+      // Shows live streaming logs while auto-installing
+      act(() => {
+        usePiStore.setState({
+          piMissing: true,
+          piInstalling: true,
+          piInstallLogs: [
+            { stream: "system", line: "$ curl -fsSL https://pi.dev/install.sh | sh" },
+            { stream: "stdout", line: "Installing Pi CLI v1.10.0..." },
+          ],
+          piInstallError: null,
+        });
+      });
+      rerender(<PiInstallOverlay />);
+
+      expect(screen.getByTestId("pi-install-overlay")).toBeInTheDocument();
+      expect(screen.getByText("正在自动安装 Pi CLI")).toBeInTheDocument();
+      expect(screen.getByText("Installing Pi CLI v1.10.0...")).toBeInTheDocument();
+
+      // Shows recovery actions when installation fails
+      act(() => {
+        usePiStore.setState({
+          piMissing: true,
+          piInstalling: false,
+          piInstallError: "Network timeout",
+        });
+      });
+      rerender(<PiInstallOverlay />);
+
+      expect(screen.getByText("自动安装 Pi CLI 失败")).toBeInTheDocument();
+      expect(screen.getByText("Network timeout")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "重试安装" }));
+      expect(installMock).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "重新检测" }));
+      expect(recheckMock).toHaveBeenCalledTimes(1);
+    } finally {
+      usePiStore.setState({
+        piMissing: false,
+        piInstalling: false,
+        piInstallLogs: [],
+        piInstallError: null,
+        installPiCli: origInstall,
+        recheckPiCli: origRecheck,
+      });
     }
   });
 });

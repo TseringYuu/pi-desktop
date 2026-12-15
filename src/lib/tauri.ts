@@ -57,6 +57,16 @@ export interface PiUpgradeResult {
   installation: PiInstallation | null;
 }
 
+export interface PiInstallResult {
+  success: boolean;
+  exitCode: number | null;
+  version: string | null;
+  binaryPath: string | null;
+  output: string;
+  installation: PiInstallation | null;
+  error: string | null;
+}
+
 export interface RpcProcessInfo {
   runtimeId: number;
   running: boolean;
@@ -432,6 +442,7 @@ export const backend = {
   checkDesktopUpdate: () => invoke<DesktopUpdateStatus>("check_desktop_update"),
   upgradePiCli: (target: PiUpgradeTarget = "self", cwd?: string | null) =>
     invoke<PiUpgradeResult>("upgrade_pi_cli", { target, cwd: cwd ?? null }),
+  installPiCli: () => invoke<PiInstallResult>("install_pi_cli"),
   getDefaultWorkspace: () => invoke<string>("get_default_workspace"),
 
   rpcStart: (args: {
@@ -709,6 +720,8 @@ export const backend = {
     listen<void>("pi://desktop-extensions-changed", () => cb()),
   onPiUpgradeLog: (cb: (ev: PiUpgradeLogEvent) => void): Promise<UnlistenFn> =>
     listen<PiUpgradeLogEvent>("pi://upgrade-log", (ev) => cb(ev.payload)),
+  onPiInstallLog: (cb: (ev: PiUpgradeLogEvent) => void): Promise<UnlistenFn> =>
+    listen<PiUpgradeLogEvent>("pi://install-log", (ev) => cb(ev.payload)),
   onEditUndo: (cb: () => void): Promise<UnlistenFn> =>
     listen<void>("pi://edit-undo", () => cb()),
   onEditRedo: (cb: () => void): Promise<UnlistenFn> =>

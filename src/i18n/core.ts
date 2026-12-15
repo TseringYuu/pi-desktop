@@ -1,5 +1,6 @@
 import { zhCN, type MessageKey } from "./locales/zh-CN";
 import { en } from "./locales/en";
+import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
 
 export type LocaleSetting = "auto" | "zh-CN" | "en";
 export type ResolvedLocale = "zh-CN" | "en";
@@ -29,6 +30,26 @@ export function loadSavedLocaleSetting(): LocaleSetting {
   return "auto";
 }
 
+export function adaptPlatformText(
+  text: string,
+  platform?: { isMac: boolean; isWindows: boolean }
+): string {
+  const isMac = platform ? platform.isMac : isMacPlatform();
+  if (isMac) return text;
+  const isWindows = platform ? platform.isWindows : isWindowsPlatform();
+  let adapted = text.replaceAll("⌘⇧", "Ctrl+Shift+").replaceAll("⌘", "Ctrl+");
+  if (isWindows) {
+    adapted = adapted
+      .replaceAll("在 Finder 中", "在资源管理器中")
+      .replaceAll("in Finder", "in File Explorer");
+  } else {
+    adapted = adapted
+      .replaceAll("在 Finder 中", "在文件管理器中")
+      .replaceAll("in Finder", "in File Manager");
+  }
+  return adapted;
+}
+
 export function translate(
   locale: ResolvedLocale,
   key: MessageKey,
@@ -41,7 +62,7 @@ export function translate(
       text = text.replaceAll(`{${k}}`, String(v));
     }
   }
-  return text;
+  return adaptPlatformText(text);
 }
 
 export type { MessageKey };

@@ -196,6 +196,10 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   initialized: boolean;
   connecting: boolean;
   connectionError: string | null;
+  piMissing: boolean;
+  piInstalling: boolean;
+  piInstallLogs: PiUpgradeLogEvent[];
+  piInstallError: string | null;
   installation: PiInstallation | null;
   activeRuntimeId: number | null;
   processInfo: RpcProcessInfo | null;
@@ -253,6 +257,8 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
 
   // Core actions
   bootstrap: () => Promise<void>;
+  installPiCli: () => Promise<boolean>;
+  recheckPiCli: () => Promise<void>;
   sendRpc: <T = unknown>(
     command: RpcCommand,
     timeoutMs?: number,

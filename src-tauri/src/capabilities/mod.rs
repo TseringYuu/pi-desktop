@@ -20,14 +20,15 @@ pub use skills::{
     SkillsSnapshot,
 };
 
-use crate::pi_locator::{build_enriched_path, detect_pi_installation, get_agent_dir};
+use crate::pi_locator::{
+    build_path_for_binary, build_pi_std_command, detect_pi_installation, get_agent_dir,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 // ============================================================================
 // Shared JSON & YAML Frontmatter Helpers (strictly Pi CLI v1.10.0 schema-pure)
@@ -227,9 +228,10 @@ pub struct CliCommandResult {
 
 pub(super) fn run_pi_cli(args: &[String], cwd: Option<&str>) -> Result<CliCommandResult, String> {
     let install = detect_pi_installation()?;
-    let mut cmd = Command::new(&install.binary_path);
+    let bin_path = Path::new(&install.binary_path);
+    let mut cmd = build_pi_std_command(bin_path);
     cmd.args(args);
-    cmd.env("PATH", build_enriched_path());
+    cmd.env("PATH", build_path_for_binary(bin_path));
     cmd.env("NO_COLOR", "1");
     if let Some(dir) = cwd.filter(|c| !c.trim().is_empty()) {
         if Path::new(dir).is_dir() {

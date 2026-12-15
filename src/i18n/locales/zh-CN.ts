@@ -784,6 +784,19 @@ export const zhCN = {
   "drop.folderInserted": "已插入目录引用 {name}",
   "drop.switchWorkspaceAction": "切换为此工作区",
   "drop.readFailed": "无法读取 {name}：{error}",
+
+  // Auto-detect & auto-install Pi CLI on first launch
+  "piInstall.installingTitle": "正在自动安装 Pi CLI",
+  "piInstall.installingDesc": "未检测到本机 Pi CLI，正在通过官方源（pi.dev）自动安装并配置运行环境，完成后将自动进入应用。",
+  "piInstall.failedTitle": "自动安装 Pi CLI 失败",
+  "piInstall.failedDesc": "请检查网络或代理设置后重试，也可在终端运行官方安装命令后点击「重新检测」。",
+  "piInstall.retryBtn": "重试安装",
+  "piInstall.recheckBtn": "重新检测",
+  "piInstall.copyCmdBtn": "复制命令",
+  "piInstall.copiedCmd": "已复制安装命令",
+  "piInstall.manualHint": "官方手动安装命令",
+  "piInstall.installedToast": "已自动安装 Pi CLI v{version}",
+  "piInstall.logPlaceholder": "正在连接官方安装源...",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

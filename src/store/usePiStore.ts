@@ -585,6 +585,15 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             : [...s.piUpgradeLogs, ev],
       }));
     });
+
+    await backend.onPiInstallLog((ev) => {
+      set((s) => ({
+        piInstallLogs:
+          s.piInstallLogs.length >= 500
+            ? [...s.piInstallLogs.slice(-499), ev]
+            : [...s.piInstallLogs, ev],
+      }));
+    });
   };
 
   return {
@@ -600,6 +609,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     initialized: false,
     connecting: false,
     connectionError: null,
+    piMissing: false,
+    piInstalling: false,
+    piInstallLogs: [],
+    piInstallError: null,
     installation: null,
     activeRuntimeId: null,
     processInfo: null,
@@ -872,8 +885,32 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
       try {
         await attachListenersOnce();
-        const [install, defaultCwd, workspaces] = await Promise.all([
-          backend.detectPi(),
+
+        let install;
+        try {
+          install = await backend.detectPi();
+        } catch (detectErr) {
+          const msg =
+            detectErr instanceof Error ? detectErr.message : String(detectErr);
+          const isExplicitBadOverride = msg.includes("PI_BIN points to a missing file");
+          const isMissingBinary =
+            !isExplicitBadOverride && msg.includes("Could not locate `pi` CLI binary");
+
+          if (isMissingBinary) {
+            set({
+              initialized: true,
+              connecting: false,
+              piMissing: true,
+              piInstallError: null,
+              connectionError: null,
+            });
+            void get().installPiCli();
+            return;
+          }
+          throw detectErr;
+        }
+
+        const [defaultCwd, workspaces] = await Promise.all([
           backend.getDefaultWorkspace(),
           backend.listKnownWorkspaces(),
         ]);
@@ -954,6 +991,77 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           initialized: true,
           connecting: false,
           connectionError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+
+    installPiCli: async () => {
+      if (!isTauriRuntime() || get().piInstalling) return false;
+      set({
+        piMissing: true,
+        piInstalling: true,
+        piInstallLogs: [],
+        piInstallError: null,
+        connectionError: null,
+      });
+
+      try {
+        await attachListenersOnce();
+        const res = await backend.installPiCli();
+        if (res.success && res.installation) {
+          set({
+            piMissing: false,
+            piInstalling: false,
+            piInstallError: null,
+            installation: res.installation,
+            initialized: false,
+          });
+          if (res.version) {
+            pushToast(
+              tr("piInstall.installedToast", { version: res.version }),
+              "success"
+            );
+          }
+          await get().bootstrap();
+          return true;
+        }
+
+        set({
+          piInstalling: false,
+          piInstallError:
+            res.error ||
+            (res.output ? res.output.split("\n").slice(-3).join("\n") : null) ||
+            tr("piInstall.failedTitle"),
+        });
+        return false;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((s) => ({
+          piInstalling: false,
+          piInstallError: msg,
+          piInstallLogs: [
+            ...s.piInstallLogs,
+            { stream: "stderr", line: msg },
+          ],
+        }));
+        return false;
+      }
+    },
+
+    recheckPiCli: async () => {
+      if (!isTauriRuntime() || get().piInstalling) return;
+      try {
+        const install = await backend.detectPi();
+        set({
+          piMissing: false,
+          piInstallError: null,
+          installation: install,
+          initialized: false,
+        });
+        await get().bootstrap();
+      } catch (err) {
+        set({
+          piInstallError: err instanceof Error ? err.message : String(err),
         });
       }
     },

@@ -94,6 +94,18 @@ pub struct PiUpgradeResult {
     pub installation: Option<PiInstallation>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiInstallResult {
+    pub success: bool,
+    pub exit_code: Option<i32>,
+    pub version: Option<String>,
+    pub binary_path: Option<String>,
+    pub output: String,
+    pub installation: Option<PiInstallation>,
+    pub error: Option<String>,
+}
+
 pub fn get_agent_dir() -> PathBuf {
     if let Ok(dir) = env::var("PI_CODING_AGENT_DIR") {
         let trimmed = dir.trim();
@@ -119,7 +131,31 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Build an enriched PATH so macOS Finder/Dock launches still find node, nvm, homebrew, bun, etc.
+/// Prevent background child processes from flashing console windows on Windows GUI builds.
+pub fn configure_std_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Prevent background tokio child processes from flashing console windows on Windows GUI builds.
+pub fn configure_tokio_command(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Build an enriched PATH so GUI launches on macOS, Windows, and Linux still find node, nvm,
+/// homebrew, npm/pnpm/volta/scoop shims, and Pi's official managed/standalone runtime dirs.
 pub fn build_enriched_path() -> String {
     let mut parts: Vec<PathBuf> = Vec::new();
     let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
@@ -134,23 +170,79 @@ pub fn build_enriched_path() -> String {
         }
     }
 
+    let agent_bin = get_agent_dir().join("bin");
+    if agent_bin.is_dir() {
+        push_unique(&mut parts, agent_bin);
+    }
+
+    #[cfg(unix)]
+    if let Ok(xdg_data) = env::var("XDG_DATA_HOME") {
+        let trimmed = xdg_data.trim();
+        if !trimmed.is_empty() {
+            let standalone = expand_tilde(trimmed).join("pi-node/current/bin");
+            if standalone.is_dir() {
+                push_unique(&mut parts, standalone);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app_data.trim());
+            for rel in ["pi-node\\current", "pnpm", "Volta\\bin", "Programs\\nodejs"] {
+                let candidate = base.join(rel);
+                if candidate.is_dir() {
+                    push_unique(&mut parts, candidate);
+                }
+            }
+        }
+        if let Ok(app_data) = env::var("APPDATA") {
+            let base = PathBuf::from(app_data.trim());
+            for rel in ["npm", "fnm\\current"] {
+                let candidate = base.join(rel);
+                if candidate.is_dir() {
+                    push_unique(&mut parts, candidate);
+                }
+            }
+        }
+        if let Ok(nvm_symlink) = env::var("NVM_SYMLINK") {
+            let p = PathBuf::from(nvm_symlink.trim());
+            if p.is_dir() {
+                push_unique(&mut parts, p);
+            }
+        }
+        if let Ok(program_files) = env::var("ProgramFiles") {
+            let p = PathBuf::from(program_files.trim()).join("nodejs");
+            if p.is_dir() {
+                push_unique(&mut parts, p);
+            }
+        }
+    }
+
     if let Some(home) = dirs::home_dir() {
         // Discover nvm node bin directories (newest first)
-        let nvm_versions = home.join(".nvm/versions/node");
-        if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
-            let mut dirs_vec: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path().join("bin"))
-                .filter(|p| p.is_dir())
-                .collect();
-            dirs_vec.sort();
-            dirs_vec.reverse();
-            for d in dirs_vec {
-                push_unique(&mut parts, d);
+        #[cfg(unix)]
+        {
+            let nvm_versions = home.join(".nvm/versions/node");
+            if let Ok(entries) = std::fs::read_dir(&nvm_versions) {
+                let mut dirs_vec: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                dirs_vec.sort();
+                dirs_vec.reverse();
+                for d in dirs_vec {
+                    push_unique(&mut parts, d);
+                }
             }
         }
 
+        #[cfg(unix)]
         let extra_home = [
+            ".pi/agent/bin",
+            ".local/share/pi-node/current/bin",
             ".volta/bin",
             ".asdf/shims",
             ".fnm/current/bin",
@@ -159,6 +251,16 @@ pub fn build_enriched_path() -> String {
             "Library/pnpm",
             ".npm-global/bin",
         ];
+        #[cfg(windows)]
+        let extra_home = [
+            ".pi\\agent\\bin",
+            ".volta\\bin",
+            ".fnm\\current",
+            ".bun\\bin",
+            ".local\\bin",
+            "scoop\\shims",
+        ];
+
         for rel in extra_home {
             let candidate = home.join(rel);
             if candidate.is_dir() {
@@ -183,9 +285,9 @@ pub fn build_enriched_path() -> String {
 fn find_in_path(bin_name: &str, path_env: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let candidates = [
-        format!("{}.cmd", bin_name),
         format!("{}.exe", bin_name),
-        bin_name.to_string(),
+        format!("{}.cmd", bin_name),
+        format!("{}.bat", bin_name),
     ];
     #[cfg(not(windows))]
     let candidates = [bin_name.to_string()];
@@ -222,6 +324,25 @@ fn find_via_login_shell(bin_name: &str) -> Option<PathBuf> {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("where.exe");
+        cmd.arg(bin_name);
+        configure_std_command(&mut cmd);
+        let output = cmd.output().ok()?;
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for line in stdout.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let lower = line.to_ascii_lowercase();
+                if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                    let p = PathBuf::from(line);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
@@ -253,38 +374,205 @@ pub fn locate_pi_binary() -> Result<PathBuf, String> {
 }
 
 pub fn locate_node_binary(pi_bin: &Path) -> Option<PathBuf> {
-    // Prefer sibling node binary next to pi (exact same nvm version)
+    // Prefer sibling node binary next to pi (exact same nvm / standalone version)
     if let Some(parent) = pi_bin.parent() {
-        let sibling = parent.join("node");
-        if sibling.is_file() {
-            return Some(sibling);
+        #[cfg(windows)]
+        let sibling_names = ["node.exe", "node"];
+        #[cfg(not(windows))]
+        let sibling_names = ["node"];
+        for name in sibling_names {
+            let sibling = parent.join(name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
         }
     }
     let enriched = build_enriched_path();
     find_in_path("node", &enriched).or_else(|| find_via_login_shell("node"))
 }
 
+fn is_pi_package_dir(dir: &Path) -> bool {
+    let pkg_json = dir.join("package.json");
+    if !pkg_json.is_file() {
+        return false;
+    }
+    std::fs::read_to_string(&pkg_json)
+        .map(|content| content.contains("pi-coding-agent"))
+        .unwrap_or(false)
+}
+
+fn resolve_managed_package_dir(agent_root: &Path) -> Option<PathBuf> {
+    let install_root = agent_root.join("install");
+    let current_ver = std::fs::read_to_string(install_root.join("current-version")).ok()?;
+    let ver = current_ver.trim();
+    if ver.is_empty() || ver == "." || ver == ".." || ver.contains(['/', '\\']) {
+        return None;
+    }
+    let candidate = install_root
+        .join("releases")
+        .join(ver)
+        .join("node_modules")
+        .join("@earendil-works")
+        .join("pi-coding-agent");
+    if is_pi_package_dir(&candidate) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Remove Windows extended-length verbatim path prefixes (`\\?\C:\...` -> `C:\...`)
+/// produced by `std::fs::canonicalize` so paths work cleanly with Node.js ESM `pathToFileURL`,
+/// Explorer reveal, and clipboard APIs.
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", rest));
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 pub fn resolve_pi_package_dir(pi_bin: &Path) -> Option<PathBuf> {
-    let real = std::fs::canonicalize(pi_bin).ok()?;
-    let mut cur = real.parent();
-    while let Some(dir) = cur {
-        let pkg_json = dir.join("package.json");
-        if pkg_json.is_file() {
-            if let Ok(content) = std::fs::read_to_string(&pkg_json) {
-                if content.contains("pi-coding-agent") {
-                    return Some(dir.to_path_buf());
-                }
+    // 1. Symlink / direct script inside package tree (Unix global npm / nvm / pnpm)
+    if let Ok(real) = std::fs::canonicalize(pi_bin) {
+        let mut cur = real.parent();
+        while let Some(dir) = cur {
+            if is_pi_package_dir(dir) {
+                return Some(strip_windows_verbatim_prefix(dir.to_path_buf()));
+            }
+            cur = dir.parent();
+        }
+    }
+
+    // 2. Pi official managed install layout (`<agent-dir>/bin/pi*` -> `<agent-dir>/install/releases/<ver>/...`)
+    if let Some(agent_root) = pi_bin.parent().and_then(Path::parent) {
+        if let Some(pkg) = resolve_managed_package_dir(agent_root) {
+            return Some(strip_windows_verbatim_prefix(pkg));
+        }
+    }
+
+    // 3. Windows / npm global shim layout (`%APPDATA%\npm\pi.cmd` -> `%APPDATA%\npm\node_modules\@earendil-works\pi-coding-agent`)
+    if let Some(bin_dir) = pi_bin.parent() {
+        let candidates = [
+            bin_dir
+                .join("node_modules")
+                .join("@earendil-works")
+                .join("pi-coding-agent"),
+            bin_dir
+                .join("..")
+                .join("node_modules")
+                .join("@earendil-works")
+                .join("pi-coding-agent"),
+            bin_dir
+                .join("..")
+                .join("lib")
+                .join("node_modules")
+                .join("@earendil-works")
+                .join("pi-coding-agent"),
+        ];
+        for candidate in candidates {
+            if is_pi_package_dir(&candidate) {
+                let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                return Some(strip_windows_verbatim_prefix(resolved));
             }
         }
-        cur = dir.parent();
     }
-    None
+
+    // 4. Fallback to configured agent dir managed install
+    resolve_managed_package_dir(&get_agent_dir()).map(strip_windows_verbatim_prefix)
+}
+
+/// Resolve the underlying JS entrypoint (`pi-launcher.js` or package `bin.pi`) behind a Pi shim
+/// so Windows can invoke `node.exe <script.js>` directly without `cmd.exe` wrapper issues.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn resolve_pi_js_entrypoint(pi_bin: &Path) -> Option<PathBuf> {
+    if let Some(parent) = pi_bin.parent() {
+        let launcher = parent.join("pi-launcher.js");
+        if launcher.is_file() {
+            return Some(launcher);
+        }
+    }
+    let pkg_dir = resolve_pi_package_dir(pi_bin)?;
+    let raw = std::fs::read_to_string(pkg_dir.join("package.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let rel_bin = match json.get("bin") {
+        Some(serde_json::Value::String(s)) => Some(s.as_str()),
+        Some(serde_json::Value::Object(map)) => map.get("pi").and_then(|v| v.as_str()),
+        _ => None,
+    }?;
+    let candidate = pkg_dir.join(rel_bin);
+    if candidate.is_file() {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Construct a `std::process::Command` for `pi` that avoids `cmd.exe` wrapper shells and
+/// flashing console windows on Windows.
+pub fn build_pi_std_command(binary_path: &Path) -> Command {
+    #[cfg(windows)]
+    {
+        let is_script_shim = binary_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "cmd" | "bat" | "ps1"))
+            .unwrap_or(false);
+        if is_script_shim {
+            if let (Some(node_bin), Some(js_entry)) = (
+                locate_node_binary(binary_path),
+                resolve_pi_js_entrypoint(binary_path),
+            ) {
+                let mut cmd = Command::new(node_bin);
+                cmd.arg(js_entry);
+                configure_std_command(&mut cmd);
+                return cmd;
+            }
+        }
+    }
+    let mut cmd = Command::new(binary_path);
+    configure_std_command(&mut cmd);
+    cmd
+}
+
+/// Construct a `tokio::process::Command` for `pi` that avoids `cmd.exe` wrapper shells and
+/// flashing console windows on Windows.
+pub fn build_pi_tokio_command(binary_path: &Path) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let is_script_shim = binary_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| matches!(e.to_ascii_lowercase().as_str(), "cmd" | "bat" | "ps1"))
+            .unwrap_or(false);
+        if is_script_shim {
+            if let (Some(node_bin), Some(js_entry)) = (
+                locate_node_binary(binary_path),
+                resolve_pi_js_entrypoint(binary_path),
+            ) {
+                let mut cmd = tokio::process::Command::new(node_bin);
+                cmd.arg(js_entry);
+                configure_tokio_command(&mut cmd);
+                return cmd;
+            }
+        }
+    }
+    let mut cmd = tokio::process::Command::new(binary_path);
+    configure_tokio_command(&mut cmd);
+    cmd
 }
 
 pub fn detect_pi_installation() -> Result<PiInstallation, String> {
     let binary = locate_pi_binary()?;
-    let enriched_path = build_enriched_path();
-    let version = Command::new(&binary)
+    let enriched_path = build_path_for_binary(&binary);
+    let mut cmd = build_pi_std_command(&binary);
+    let version = cmd
         .arg("--version")
         .env("PATH", &enriched_path)
         .output()
@@ -705,7 +993,7 @@ pub async fn upgrade_pi_cli(
         &collected,
     );
 
-    let mut cmd = tokio::process::Command::new(&binary_path);
+    let mut cmd = build_pi_tokio_command(Path::new(&binary_path));
     cmd.args(&args)
         .env("PATH", build_path_for_binary(Path::new(&binary_path)))
         .env("NO_COLOR", "1")
@@ -813,6 +1101,565 @@ pub async fn upgrade_pi_cli(
     })
 }
 
+/// Checks whether a `node --version` string (e.g. `v22.19.0`, `24.13.0`) meets Pi CLI's
+/// minimum Node.js requirement (`>= 22.19.0`).
+pub fn node_version_meets_minimum(raw: &str) -> bool {
+    let cleaned = raw.trim().trim_start_matches(['v', 'V']);
+    let core = cleaned.split(['-', '+']).next().unwrap_or("");
+    let mut parts = core.split('.');
+    let major: u64 = match parts.next().and_then(|s| s.parse().ok()) {
+        Some(v) => v,
+        None => return false,
+    };
+    let minor: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    major > 22 || (major == 22 && minor >= 19)
+}
+
+fn standalone_pi_node_bin_dir() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        if let Ok(xdg_data) = env::var("XDG_DATA_HOME") {
+            let trimmed = xdg_data.trim();
+            if !trimmed.is_empty() {
+                return Some(expand_tilde(trimmed).join("pi-node/current/bin"));
+            }
+        }
+        dirs::home_dir().map(|h| h.join(".local/share/pi-node/current/bin"))
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+            let trimmed = local_app_data.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed).join("pi-node").join("current"));
+            }
+        }
+        dirs::data_local_dir().map(|d| d.join("pi-node").join("current"))
+    }
+}
+
+fn prepend_to_path(dir: &Path, path_env: &str) -> String {
+    let mut parts: Vec<PathBuf> = vec![dir.to_path_buf()];
+    for seg in env::split_paths(path_env) {
+        if !seg.as_os_str().is_empty() && seg != dir {
+            parts.push(seg);
+        }
+    }
+    env::join_paths(&parts)
+        .map(|os| os.to_string_lossy().to_string())
+        .unwrap_or_else(|_| path_env.to_string())
+}
+
+fn has_compatible_node_and_npm(path_env: &str) -> bool {
+    let Some(node_bin) = find_in_path("node", path_env) else {
+        return false;
+    };
+    if find_in_path("npm", path_env).is_none() {
+        return false;
+    }
+    let mut cmd = Command::new(&node_bin);
+    cmd.arg("--version").env("PATH", path_env);
+    configure_std_command(&mut cmd);
+    let out = match cmd.output() {
+        Ok(o) if o.status.success() => o,
+        _ => return false,
+    };
+    let ver = String::from_utf8_lossy(&out.stdout);
+    node_version_meets_minimum(&ver)
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn setsid() -> i32;
+}
+
+/// Stream a child command's stdout/stderr into `pi://install-log` with ANSI stripping and timeout.
+async fn run_streaming_install_cmd(
+    mut cmd: tokio::process::Command,
+    app: &AppHandle,
+    collected: &Arc<Mutex<Vec<String>>>,
+    timeout_secs: u64,
+) -> Result<std::process::ExitStatus, String> {
+    configure_tokio_command(&mut cmd);
+
+    #[cfg(unix)]
+    {
+        // Detach child into its own session so `/dev/tty` is unavailable and Pi's official
+        // installer runs in its built-in non-interactive mode without blocking on prompts.
+        unsafe {
+            cmd.pre_exec(|| {
+                setsid();
+                Ok(())
+            });
+        }
+    }
+
+    let mut child = cmd
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .env("CI", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("Failed spawning installer command: {}", e))?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let app_out = app.clone();
+    let buf_out = collected.clone();
+    let out_task = tokio::spawn(async move {
+        if let Some(s) = stdout {
+            let mut lines = BufReader::new(s).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let clean = strip_ansi(&line).trim_end_matches('\r').to_string();
+                if let Ok(mut guard) = buf_out.lock() {
+                    if guard.len() < 2000 {
+                        guard.push(clean.clone());
+                    }
+                }
+                let _ = app_out.emit(
+                    "pi://install-log",
+                    PiUpgradeLogEvent {
+                        stream: "stdout".to_string(),
+                        line: clean,
+                    },
+                );
+            }
+        }
+    });
+
+    let app_err = app.clone();
+    let buf_err = collected.clone();
+    let err_task = tokio::spawn(async move {
+        if let Some(s) = stderr {
+            let mut lines = BufReader::new(s).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let clean = strip_ansi(&line).trim_end_matches('\r').to_string();
+                if let Ok(mut guard) = buf_err.lock() {
+                    if guard.len() < 2000 {
+                        guard.push(clean.clone());
+                    }
+                }
+                let _ = app_err.emit(
+                    "pi://install-log",
+                    PiUpgradeLogEvent {
+                        stream: "stderr".to_string(),
+                        line: clean,
+                    },
+                );
+            }
+        }
+    });
+
+    let status = match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
+        Ok(res) => res.map_err(|e| format!("Failed waiting for installer: {}", e))?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = out_task.await;
+            let _ = err_task.await;
+            return Err("Pi CLI installation timed out after 5 minutes".to_string());
+        }
+    };
+
+    let _ = out_task.await;
+    let _ = err_task.await;
+    Ok(status)
+}
+
+#[cfg(unix)]
+const STANDALONE_NODE_BOOTSTRAP_SH: &str = r#"
+set -eu
+case "$(uname -s)" in
+  Darwin) node_platform="darwin" ;;
+  Linux)  node_platform="linux" ;;
+  *) echo "Unsupported OS for automatic Node.js install: $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  arm64|aarch64) node_arch="arm64" ;;
+  x86_64|amd64)  node_arch="x64" ;;
+  *) echo "Unsupported CPU architecture for automatic Node.js install: $(uname -m)" >&2; exit 1 ;;
+esac
+node_dist_base="https://nodejs.org/dist/latest-v22.x"
+if [ -n "${XDG_DATA_HOME:-}" ]; then
+  node_base_dir="$XDG_DATA_HOME/pi-node"
+else
+  node_base_dir="$HOME/.local/share/pi-node"
+fi
+node_tmp_dir="${TMPDIR:-/tmp}/pi-desktop-node.$$"
+rm -rf "$node_tmp_dir"
+mkdir -p "$node_tmp_dir" "$node_base_dir"
+trap 'rm -rf "$node_tmp_dir"' EXIT
+
+echo "Resolving official Node.js v22 LTS for ${node_platform}-${node_arch}..."
+curl -fsSL "$node_dist_base/SHASUMS256.txt" -o "$node_tmp_dir/SHASUMS256.txt"
+node_file=$(awk -v suffix="-${node_platform}-${node_arch}.tar.gz" '
+  index($2, "node-v") == 1 && length($2) >= length(suffix) && substr($2, length($2) - length(suffix) + 1) == suffix { print $2; exit }
+' "$node_tmp_dir/SHASUMS256.txt")
+if [ -z "$node_file" ]; then
+  echo "Could not find Node.js binary for ${node_platform}-${node_arch}." >&2
+  exit 1
+fi
+
+echo "Downloading ${node_file}..."
+curl -fsSL "$node_dist_base/$node_file" -o "$node_tmp_dir/$node_file"
+
+awk -v file="$node_file" '$2 == file { print }' "$node_tmp_dir/SHASUMS256.txt" > "$node_tmp_dir/SHASUMS256.selected"
+if command -v shasum >/dev/null 2>&1; then
+  echo "Verifying SHA-256 checksum..."
+  (cd "$node_tmp_dir" && shasum -a 256 -c SHASUMS256.selected)
+elif command -v sha256sum >/dev/null 2>&1; then
+  echo "Verifying SHA-256 checksum..."
+  (cd "$node_tmp_dir" && sha256sum -c SHASUMS256.selected)
+fi
+
+node_dir="$node_base_dir/${node_file%.tar.gz}"
+rm -rf "$node_dir"
+echo "Extracting Node.js into ${node_dir}..."
+tar -xzf "$node_tmp_dir/$node_file" -C "$node_base_dir"
+rm -f "$node_base_dir/current"
+ln -s "$node_dir" "$node_base_dir/current"
+echo "Standalone Node.js ready at ${node_base_dir}/current/bin"
+"#;
+
+#[cfg(windows)]
+const STANDALONE_NODE_BOOTSTRAP_PS1: &str = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
+$distBase = 'https://nodejs.org/dist/latest-v22.x'
+$baseDir = Join-Path $env:LOCALAPPDATA 'pi-node'
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("pi-desktop-node-" + $PID)
+Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force -Path $tmpDir, $baseDir | Out-Null
+try {
+  Write-Output "Resolving official Node.js v22 LTS for win-$arch..."
+  $shasumsPath = Join-Path $tmpDir 'SHASUMS256.txt'
+  Invoke-WebRequest -UseBasicParsing -Uri "$distBase/SHASUMS256.txt" -OutFile $shasumsPath
+  $line = Get-Content $shasumsPath | Where-Object { $_ -match "\s+(node-v.+-win-$arch\.zip)$" } | Select-Object -First 1
+  if (-not $line) { throw "Could not find Node.js binary for win-$arch." }
+  $parts = ($line.Trim() -split '\s+')
+  $expectedHash = $parts[0].ToLowerInvariant()
+  $nodeFile = $parts[1]
+  $zipPath = Join-Path $tmpDir $nodeFile
+  Write-Output "Downloading $nodeFile..."
+  Invoke-WebRequest -UseBasicParsing -Uri "$distBase/$nodeFile" -OutFile $zipPath
+  Write-Output "Verifying SHA-256 checksum..."
+  $actualHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLowerInvariant()
+  if ($actualHash -ne $expectedHash) { throw "SHA-256 mismatch for $nodeFile" }
+  Write-Output "Extracting Node.js into $baseDir..."
+  Expand-Archive -Path $zipPath -DestinationPath $tmpDir -Force
+  $extractedDir = Join-Path $tmpDir ($nodeFile -replace '\.zip$', '')
+  $currentDir = Join-Path $baseDir 'current'
+  if (Test-Path $currentDir) { Remove-Item $currentDir -Recurse -Force }
+  Move-Item -Path $extractedDir -Destination $currentDir -Force
+  Write-Output "Standalone Node.js ready at $currentDir"
+} finally {
+  Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+"#;
+
+#[cfg(windows)]
+const RUN_PI_INSTALL_PS1: &str = r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
+$tmpScript = Join-Path ([System.IO.Path]::GetTempPath()) ("pi-install-" + $PID + ".ps1")
+try {
+  Invoke-WebRequest -UseBasicParsing -Uri 'https://pi.dev/install.ps1' -OutFile $tmpScript
+  & $tmpScript
+} finally {
+  Remove-Item $tmpScript -Force -ErrorAction SilentlyContinue
+}
+"#;
+
+/// Automatically installs the official Pi CLI (`https://pi.dev/install.sh` / `install.ps1`)
+/// when missing on the user's machine. If Node.js >= 22.19.0 is not yet present, first downloads
+/// the official SHA-256-verified Node.js v22 LTS binary into Pi's standard standalone location
+/// (`~/.local/share/pi-node/current` on Unix, `%LOCALAPPDATA%\pi-node\current` on Windows; zero admin).
+pub async fn install_pi_cli(app: AppHandle) -> Result<PiInstallResult, String> {
+    let _guard = UpgradeLockGuard::try_acquire()?;
+
+    // Respect explicit PI_BIN overrides rather than silently installing alongside a broken override
+    if let Ok(explicit) = env::var("PI_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() && !expand_tilde(trimmed).is_file() {
+            return Err(format!("PI_BIN points to a missing file: {}", trimmed));
+        }
+    }
+
+    if let Ok(existing) = tokio::task::spawn_blocking(detect_pi_installation)
+        .await
+        .map_err(|e| format!("Failed checking existing Pi CLI: {}", e))?
+    {
+        return Ok(PiInstallResult {
+            success: true,
+            exit_code: Some(0),
+            version: existing.version.clone(),
+            binary_path: Some(existing.binary_path.clone()),
+            output: format!("Pi CLI already installed at {}", existing.binary_path),
+            installation: Some(existing),
+            error: None,
+        });
+    }
+
+    let collected: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let push_system = |msg: String| {
+        if let Ok(mut guard) = collected.lock() {
+            if guard.len() < 2000 {
+                guard.push(msg.clone());
+            }
+        }
+        let _ = app.emit(
+            "pi://install-log",
+            PiUpgradeLogEvent {
+                stream: "system".to_string(),
+                line: msg,
+            },
+        );
+    };
+
+    #[cfg(unix)]
+    {
+        let mut path_env = build_enriched_path();
+
+        // If a standalone Pi Node.js runtime already exists (e.g. from a prior run on a machine
+        // whose system PATH has an older Node < 22.19), prefer it when checking compatibility.
+        if let Some(standalone_bin) = standalone_pi_node_bin_dir().filter(|p| p.is_dir()) {
+            let candidate_path = prepend_to_path(&standalone_bin, &path_env);
+            let check_path = candidate_path.clone();
+            let standalone_ok =
+                tokio::task::spawn_blocking(move || has_compatible_node_and_npm(&check_path))
+                    .await
+                    .unwrap_or(false);
+            if standalone_ok {
+                path_env = candidate_path;
+            }
+        }
+
+        let check_path = path_env.clone();
+        let has_node =
+            tokio::task::spawn_blocking(move || has_compatible_node_and_npm(&check_path))
+                .await
+                .unwrap_or(false);
+
+        if !has_node {
+            push_system(
+                "Node.js >= 22.19.0 not found — installing official standalone Node.js v22 LTS..."
+                    .to_string(),
+            );
+            let mut node_cmd = tokio::process::Command::new("/bin/sh");
+            node_cmd
+                .args(["-c", STANDALONE_NODE_BOOTSTRAP_SH])
+                .env("PATH", &path_env);
+
+            let node_status = run_streaming_install_cmd(node_cmd, &app, &collected, 300).await?;
+            if !node_status.success() {
+                let output = collected.lock().map(|l| l.join("\n")).unwrap_or_default();
+                return Ok(PiInstallResult {
+                    success: false,
+                    exit_code: node_status.code(),
+                    version: None,
+                    binary_path: None,
+                    output,
+                    installation: None,
+                    error: Some(format!(
+                        "Failed installing Node.js runtime (exit code {:?})",
+                        node_status.code()
+                    )),
+                });
+            }
+            path_env = build_enriched_path();
+            if let Some(standalone_bin) = standalone_pi_node_bin_dir().filter(|p| p.is_dir()) {
+                path_env = prepend_to_path(&standalone_bin, &path_env);
+            }
+        }
+
+        push_system("$ curl -fsSL https://pi.dev/install.sh | sh".to_string());
+        // Download the official installer script to a temporary file under `set -eu` before
+        // executing so network/HTTP failures never get masked by POSIX `curl | sh` exit codes.
+        const RUN_PI_INSTALL_SH: &str = r#"
+set -eu
+tmp_script="${TMPDIR:-/tmp}/pi-install.$$.sh"
+trap 'rm -f "$tmp_script"' EXIT
+curl -fsSL https://pi.dev/install.sh -o "$tmp_script"
+sh "$tmp_script"
+"#;
+        let mut pi_cmd = tokio::process::Command::new("/bin/sh");
+        pi_cmd
+            .args(["-c", RUN_PI_INSTALL_SH])
+            .env("PATH", &path_env);
+
+        let status = run_streaming_install_cmd(pi_cmd, &app, &collected, 300).await?;
+        let installation = tokio::task::spawn_blocking(detect_pi_installation)
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        let output = collected.lock().map(|l| l.join("\n")).unwrap_or_default();
+
+        if status.success() {
+            if let Some(inst) = installation {
+                return Ok(PiInstallResult {
+                    success: true,
+                    exit_code: status.code(),
+                    version: inst.version.clone(),
+                    binary_path: Some(inst.binary_path.clone()),
+                    output,
+                    installation: Some(inst),
+                    error: None,
+                });
+            }
+            return Ok(PiInstallResult {
+                success: false,
+                exit_code: status.code(),
+                version: None,
+                binary_path: None,
+                output,
+                installation: None,
+                error: Some(
+                    "Installer finished, but the `pi` binary could not be located on PATH."
+                        .to_string(),
+                ),
+            });
+        }
+
+        Ok(PiInstallResult {
+            success: false,
+            exit_code: status.code(),
+            version: installation.as_ref().and_then(|i| i.version.clone()),
+            binary_path: installation.as_ref().map(|i| i.binary_path.clone()),
+            output,
+            installation,
+            error: Some(format!(
+                "Official Pi installer exited with status {:?}",
+                status.code()
+            )),
+        })
+    }
+
+    #[cfg(windows)]
+    {
+        let mut path_env = build_enriched_path();
+
+        if let Some(standalone_bin) = standalone_pi_node_bin_dir().filter(|p| p.is_dir()) {
+            let candidate_path = prepend_to_path(&standalone_bin, &path_env);
+            let check_path = candidate_path.clone();
+            let standalone_ok =
+                tokio::task::spawn_blocking(move || has_compatible_node_and_npm(&check_path))
+                    .await
+                    .unwrap_or(false);
+            if standalone_ok {
+                path_env = candidate_path;
+            }
+        }
+
+        let check_path = path_env.clone();
+        let has_node =
+            tokio::task::spawn_blocking(move || has_compatible_node_and_npm(&check_path))
+                .await
+                .unwrap_or(false);
+
+        if !has_node {
+            push_system(
+                "Node.js >= 22.19.0 not found — installing official standalone Node.js v22 LTS..."
+                    .to_string(),
+            );
+            let mut node_cmd = tokio::process::Command::new("powershell");
+            node_cmd
+                .args([
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    STANDALONE_NODE_BOOTSTRAP_PS1,
+                ])
+                .env("PATH", &path_env);
+
+            let node_status = run_streaming_install_cmd(node_cmd, &app, &collected, 300).await?;
+            if !node_status.success() {
+                let output = collected.lock().map(|l| l.join("\n")).unwrap_or_default();
+                return Ok(PiInstallResult {
+                    success: false,
+                    exit_code: node_status.code(),
+                    version: None,
+                    binary_path: None,
+                    output,
+                    installation: None,
+                    error: Some(format!(
+                        "Failed installing Node.js runtime (exit code {:?})",
+                        node_status.code()
+                    )),
+                });
+            }
+            path_env = build_enriched_path();
+            if let Some(standalone_bin) = standalone_pi_node_bin_dir().filter(|p| p.is_dir()) {
+                path_env = prepend_to_path(&standalone_bin, &path_env);
+            }
+        }
+
+        push_system(r#"powershell -c "irm https://pi.dev/install.ps1 | iex""#.to_string());
+        let mut pi_cmd = tokio::process::Command::new("powershell");
+        pi_cmd
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                RUN_PI_INSTALL_PS1,
+            ])
+            .env("PATH", &path_env);
+
+        let status = run_streaming_install_cmd(pi_cmd, &app, &collected, 300).await?;
+        let installation = tokio::task::spawn_blocking(detect_pi_installation)
+            .await
+            .ok()
+            .and_then(|r| r.ok());
+        let output = collected.lock().map(|l| l.join("\n")).unwrap_or_default();
+
+        if status.success() {
+            if let Some(inst) = installation {
+                return Ok(PiInstallResult {
+                    success: true,
+                    exit_code: status.code(),
+                    version: inst.version.clone(),
+                    binary_path: Some(inst.binary_path.clone()),
+                    output,
+                    installation: Some(inst),
+                    error: None,
+                });
+            }
+            return Ok(PiInstallResult {
+                success: false,
+                exit_code: status.code(),
+                version: None,
+                binary_path: None,
+                output,
+                installation: None,
+                error: Some(
+                    "Installer finished, but the `pi` binary could not be located on PATH."
+                        .to_string(),
+                ),
+            });
+        }
+
+        Ok(PiInstallResult {
+            success: false,
+            exit_code: status.code(),
+            version: installation.as_ref().and_then(|i| i.version.clone()),
+            binary_path: installation.as_ref().map(|i| i.binary_path.clone()),
+            output,
+            installation,
+            error: Some(format!(
+                "Official Pi installer exited with status {:?}",
+                status.code()
+            )),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,5 +1727,83 @@ mod tests {
 
         let same = parse_github_release_status("1.10.0", &payload);
         assert!(!same.has_update);
+    }
+
+    #[test]
+    fn node_version_meets_minimum_enforces_22_19() {
+        assert!(node_version_meets_minimum("v22.19.0"));
+        assert!(node_version_meets_minimum("v22.20.1"));
+        assert!(node_version_meets_minimum("v24.13.0"));
+        assert!(node_version_meets_minimum("23.0.0-nightly.1"));
+        assert!(!node_version_meets_minimum("v22.18.9"));
+        assert!(!node_version_meets_minimum("v20.18.0"));
+        assert!(!node_version_meets_minimum("not-a-version"));
+    }
+
+    #[test]
+    fn resolves_managed_and_windows_shim_package_layouts() {
+        let base = std::env::temp_dir().join(format!("pi-locator-test-{}", uuid::Uuid::new_v4()));
+        let managed_bin = base.join("managed").join("bin");
+        let managed_pkg = base
+            .join("managed")
+            .join("install")
+            .join("releases")
+            .join("1.10.0")
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent");
+        std::fs::create_dir_all(&managed_bin).unwrap();
+        std::fs::create_dir_all(managed_pkg.join("dist")).unwrap();
+        std::fs::write(
+            base.join("managed").join("install").join("current-version"),
+            "1.10.0\n",
+        )
+        .unwrap();
+        std::fs::write(
+            managed_pkg.join("package.json"),
+            r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/cli.js"}}"#,
+        )
+        .unwrap();
+        std::fs::write(managed_pkg.join("dist").join("cli.js"), "// cli").unwrap();
+        let managed_cmd = managed_bin.join("pi.cmd");
+        let managed_launcher = managed_bin.join("pi-launcher.js");
+        std::fs::write(&managed_cmd, "@echo off").unwrap();
+        std::fs::write(&managed_launcher, "// launcher").unwrap();
+
+        assert_eq!(resolve_pi_package_dir(&managed_cmd), Some(managed_pkg));
+        assert_eq!(
+            resolve_pi_js_entrypoint(&managed_cmd),
+            Some(managed_launcher)
+        );
+
+        // Windows npm global shim layout (%APPDATA%\npm\pi.cmd + sibling node_modules)
+        let npm_dir = base.join("npm-global");
+        let npm_pkg = npm_dir
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent");
+        std::fs::create_dir_all(npm_pkg.join("dist")).unwrap();
+        std::fs::write(
+            npm_pkg.join("package.json"),
+            r#"{"name":"@earendil-works/pi-coding-agent","bin":{"pi":"dist/cli.js"}}"#,
+        )
+        .unwrap();
+        let npm_cli = npm_pkg.join("dist").join("cli.js");
+        std::fs::write(&npm_cli, "// cli").unwrap();
+        let npm_cmd = npm_dir.join("pi.cmd");
+        std::fs::write(&npm_cmd, "@echo off").unwrap();
+
+        let resolved_pkg = resolve_pi_package_dir(&npm_cmd).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&resolved_pkg).unwrap(),
+            std::fs::canonicalize(&npm_pkg).unwrap()
+        );
+        let resolved_entry = resolve_pi_js_entrypoint(&npm_cmd).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&resolved_entry).unwrap(),
+            std::fs::canonicalize(&npm_cli).unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

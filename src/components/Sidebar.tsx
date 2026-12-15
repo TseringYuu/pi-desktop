@@ -15,6 +15,7 @@ import { usePiStore } from "../store/usePiStore";
 import { PiLogo } from "./Logo";
 import { groupSessionsByRecency } from "../lib/session-groups";
 import { useImeCompositionGuard } from "../lib/ime";
+import { isMacPlatform } from "../lib/platform";
 import {
   assignSessionGroup,
   deleteSessionGroup,
@@ -754,11 +755,15 @@ export const Sidebar: React.FC = () => {
         width: `${sidebarWidth}px`,
       }}
     >
-      {/* macOS Traffic Lights safe top drag area + Brand Logo (Req 7 & 9) */}
+      {/* Top drag area (clears macOS traffic lights on macOS; crisp native top padding on Windows/Linux) */}
       <div
         data-tauri-drag-region
         className="flex items-center justify-between px-4 pb-3"
-        style={{ paddingTop: `${Math.max(36, Math.ceil(34 / uiZoom))}px` }}
+        style={{
+          paddingTop: isMacPlatform()
+            ? `${Math.max(36, Math.ceil(34 / uiZoom))}px`
+            : "14px",
+        }}
       >
         <div data-tauri-drag-region className="flex items-center">
           <PiLogo size="md" />

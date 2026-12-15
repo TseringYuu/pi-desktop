@@ -19,7 +19,9 @@ use desktop_extensions::{
     DesktopExtensionsSnapshot, SdkFsDataUrlResult, SdkFsDirEntry, SdkFsReadFileResult,
     SdkFsStatResult,
 };
-use pi_locator::{DesktopUpdateStatus, PiInstallation, PiUpdateStatus, PiUpgradeResult};
+use pi_locator::{
+    DesktopUpdateStatus, PiInstallResult, PiInstallation, PiUpdateStatus, PiUpgradeResult,
+};
 use providers::ConfiguredProviderInfo;
 use rpc::{RpcManager, RpcProcessInfo, RpcRawLogEntry};
 use serde_json::Value;
@@ -60,6 +62,11 @@ async fn upgrade_pi_cli(
     cwd: Option<String>,
 ) -> Result<PiUpgradeResult, String> {
     pi_locator::upgrade_pi_cli(app, target, cwd).await
+}
+
+#[tauri::command]
+async fn install_pi_cli(app: AppHandle) -> Result<PiInstallResult, String> {
+    pi_locator::install_pi_cli(app).await
 }
 
 #[tauri::command]
@@ -718,6 +725,7 @@ pub fn run() {
             check_pi_update,
             check_desktop_update,
             upgrade_pi_cli,
+            install_pi_cli,
             get_default_workspace,
             rpc_start,
             rpc_focus,
