@@ -70,25 +70,25 @@ For architecture details, automated tests, and security boundaries, see [docs/ar
 
 ## Open Desktop SDK
 
-`pi desktop` ships with a fault-isolated extension host (`~/.pi/agent/desktop-extensions/`) exposing **22 UI slots (including a center workbench panel), CSS theme injection, read-only workspace `api.fs`, and custom slash commands**, with live hot reload and one-key Safe Mode (`⌘⇧E` / `Ctrl+Shift+E`). Describe what you want to Pi — without ever touching app source code — to turn `pi desktop` into any custom workbench or visual skin:
+`pi desktop` embraces a minimalist design while unlocking enormous extensibility — tailor your own domain workbench, visual theme, or interaction details around the way you work. Without touching app source code, simply tell `pi desktop`: **"Add [feature] to my local pi desktop"**, and it will generate and hot-reload the extension via the open Desktop SDK (toggle extensions or enter Safe Mode anytime with `⌘⇧E` / `Ctrl+Shift+E`).
 
-#### 1. Center 3D Modeling Workbench ([`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench))
+#### Custom 3D Modeling Workbench ([`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench))
 
-Mounts an interactive parametric 3D viewport in `layout.centerPanel` (orbit, zoom, Shaded / Wireframe / X-Ray, live sliders, and `/3d`) while docking Pi chat on the right as a real-time modeling co-pilot.
+Mounts an interactive parametric 3D viewport in the center panel (orbit, zoom, Shaded / Wireframe / X-Ray, and live parameter sliders) while keeping Pi docked on the right as a real-time modeling co-pilot.
 
 <p align="center">
   <img src="docs/assets/sdk-demo-3d-workbench-en.png" alt="pi desktop SDK demo — center 3D modeling workbench" width="100%" />
 </p>
 
-#### 2. Bespoke Skin · Atelier Paper Hardware ([`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper))
+#### Bespoke Skin · Atelier Paper Hardware ([`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper))
 
-Full light-theme material overhaul with warm archival cotton paper, `18px` drafting dot-grid, vermilion hardware accents, and a live header telemetry strip — zero residue when disabled.
+Reimagines the entire interface with warm archival cotton paper, a subtle drafting dot-grid, vermilion hardware accents, and a live header telemetry strip — restoring the native UI with zero residue whenever disabled.
 
 <p align="center">
   <img src="docs/assets/sdk-demo-atelier-paper-en.png" alt="pi desktop SDK demo — atelier paper hardware skin" width="100%" />
 </p>
 
-Copy any folder from [`examples/desktop-extensions/`](examples/desktop-extensions) into `~/.pi/agent/desktop-extensions/` to try it live, or read [docs/desktop-sdk.md](docs/desktop-sdk.md) for the full API reference.
+See [docs/desktop-sdk.md](docs/desktop-sdk.md) for the full API reference, or copy any example from [`examples/desktop-extensions/`](examples/desktop-extensions) into `~/.pi/agent/desktop-extensions/` to try it live.
 
 ---
 

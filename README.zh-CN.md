@@ -70,25 +70,25 @@ pnpm install
 
 ## 开放桌面 SDK
 
-`pi desktop` 内置故障隔离的扩展宿主（`~/.pi/agent/desktop-extensions/`），开放 **22 个 UI 插槽（含中央工作台面板）、CSS 主题注入、工作区只读 `api.fs` 与自定义斜杠命令**，支持实时热重载与一键安全模式（`⌘⇧E` / `Ctrl+Shift+E`）。无需修改应用源码，直接向 Pi 描述想法，就能实时将桌面改造成任何专属工作台或皮肤：
+`pi desktop` 采用极简设计，但拥有巨大的扩展潜力——你可以根据自己的工作流自由定制专属工作台、视觉皮肤或交互细节。无需触碰应用源码，只需直接对 `pi desktop` 说一句 **「为本机 pi desktop 加入 xxx 功能」**，即可通过开放的桌面 SDK 实时生成并热加载生效（随时可按 `⌘⇧E` / `Ctrl+Shift+E` 开关或一键切入安全模式）。
 
-#### 1. 中央 3D 建模工作台（[`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench)）
+#### 自定义 3D 建模工作台（[`studio-3d-workbench`](examples/desktop-extensions/studio-3d-workbench)）
 
-通过 `layout.centerPanel` 在界面正中挂载交互式 3D 参数化建模视口（拖拽旋转、缩放、着色 / 线框 / 透视切换、参数滑块与 `/3d` 命令），右侧保留 Pi 对话栏实时联动调参。
+在界面中央挂载交互式 3D 参数化建模工作台（支持拖拽旋转、缩放、着色 / 线框 / 透视视图与实时滑块调参），右侧保留 Pi 对话栏随时联动修改模型。
 
 <p align="center">
   <img src="docs/assets/sdk-demo-3d-workbench-zh.png" alt="pi desktop SDK 演示 — 中央 3D 建模工作台" width="100%" />
 </p>
 
-#### 2. 高度自定义皮肤 · 暖调纸感工业风（[`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper)）
+#### 高度自定义皮肤 · 暖调纸感工业风（[`skin-atelier-paper`](examples/desktop-extensions/skin-atelier-paper)）
 
-彻底重构材质与色板——暖白棉纸底色、18px 绘图微点阵、国际橘硬件强调色与顶栏实时模型/开销遥测条；在扩展中心关闭或开启安全模式即瞬间零残留还原。
+彻底重构整套界面的材质、配色与顶栏仪表——暖白棉纸底色、微点阵绘图背景、国际橘强调色与实时模型/开销遥测条；关闭扩展即可零残留恢复默认外观。
 
 <p align="center">
   <img src="docs/assets/sdk-demo-atelier-paper-zh.png" alt="pi desktop SDK 演示 — 暖调纸感工业风皮肤" width="100%" />
 </p>
 
-将 [`examples/desktop-extensions/`](examples/desktop-extensions) 中的任意示例目录复制到 `~/.pi/agent/desktop-extensions/` 即可热加载体验，完整 API 见 [docs/desktop-sdk.md](docs/desktop-sdk.md)。
+更多插槽与 API 详见 [docs/desktop-sdk.md](docs/desktop-sdk.md)；也可直接将 [`examples/desktop-extensions/`](examples/desktop-extensions) 中的示例复制到 `~/.pi/agent/desktop-extensions/` 立即体验。
 
 ---
 
