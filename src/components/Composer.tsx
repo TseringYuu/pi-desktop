@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CornerDownLeft, CornerDownRight, File, Folder, ListPlus, Square } from "lucide-react";
+import { CornerDownLeft, CornerDownRight, File, Folder, ListPlus } from "lucide-react";
 import { isMacPlatform } from "../lib/platform";
 import { usePiStore, type ComposerAttachment } from "../store/usePiStore";
 import { BUILTIN_SLASH_COMMANDS } from "../protocol/pi-cli-commands";
@@ -54,6 +54,23 @@ const UpChevronIcon: React.FC = () => (
       strokeLinecap="round"
       strokeLinejoin="round"
     />
+  </svg>
+);
+
+/**
+ * Precision-proportioned rounded squircle stop icon matched in optical weight
+ * to UpChevronIcon inside the 32x32 circular composer action button.
+ */
+const StopIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 14 14"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <rect x="2" y="2" width="10" height="10" rx="2.6" fill="currentColor" />
   </svg>
 );
 
@@ -1228,12 +1245,9 @@ export const Composer: React.FC = () => {
                       }}
                     >
                       <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                        <Square
-                          size={10.5}
-                          fill="currentColor"
-                          strokeWidth={0}
-                          className="shrink-0"
-                        />
+                        <span className="inline-flex items-center justify-center w-[13px] h-[13px] shrink-0">
+                          <StopIcon size={11.5} />
+                        </span>
                         <span>{t("composer.busyActionStop")}</span>
                       </span>
                       <span className="text-[10.5px] font-mono shrink-0 opacity-75">
@@ -1248,15 +1262,16 @@ export const Composer: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void abortActive()}
-                  className="pi-circle-btn"
+                  className="pi-circle-btn pi-circle-btn-primary"
                   style={{
                     background: "var(--accent-solid)",
                     color: "var(--accent-solid-fg)",
+                    borderColor: "transparent",
                   }}
                   title={t("composer.abort")}
                   aria-label={t("composer.abort")}
                 >
-                  <Square size={11} fill="currentColor" strokeWidth={0} />
+                  <StopIcon size={14} />
                 </button>
               ) : (
                 <button
@@ -1269,7 +1284,9 @@ export const Composer: React.FC = () => {
                     setHistoryIdx(-1);
                     void submitInput(undefined, "default");
                   }}
-                  className="pi-circle-btn"
+                  className={
+                    canSend ? "pi-circle-btn pi-circle-btn-primary" : "pi-circle-btn"
+                  }
                   style={{
                     background: canSend ? "var(--accent-solid)" : "var(--bg-surface)",
                     color: canSend ? "var(--accent-solid-fg)" : "var(--text-tertiary)",
