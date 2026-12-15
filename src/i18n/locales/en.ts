@@ -35,6 +35,8 @@ export const en: Record<MessageKey, string> = {
   // Sidebar
   "sidebar.toggle": "Toggle sidebar (⌘B)",
   "sidebar.newSession": "New session (⌘N)",
+  "sidebar.newSessionDraft": "New session · unsent draft (⌘N)",
+  "sidebar.draftBadge": "Draft",
   "sidebar.searchSessions": "Search sessions...",
   "sidebar.sessions": "Sessions",
   "sidebar.currentWorkspace": "Current workspace",

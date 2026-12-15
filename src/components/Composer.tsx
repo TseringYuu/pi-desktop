@@ -119,11 +119,6 @@ export const Composer: React.FC = () => {
     return out;
   }, [promptHistory, messages]);
 
-  useEffect(() => {
-    setHistoryIdx(-1);
-    setDraftBeforeHistory("");
-  }, [sessionState?.sessionId]);
-
   // Allow global shortcuts & FileDropOverlay to focus the composer at a specific cursor offset
   useEffect(() => {
     const onFocusComposer = (e: Event) => {
@@ -149,6 +144,13 @@ export const Composer: React.FC = () => {
   const [fileResults, setFileResults] = useState<WorkspaceFileEntry[]>([]);
   const [fileIndex, setFileIndex] = useState(0);
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(null);
+
+  useEffect(() => {
+    setHistoryIdx(-1);
+    setDraftBeforeHistory("");
+    setMentionQuery(null);
+    setFileResults([]);
+  }, [sessionState?.sessionId, cwd]);
 
   const restoreCursor = useCallback((cursor: number) => {
     requestAnimationFrame(() => {

@@ -32,6 +32,12 @@ import {
   isSessionRuntimeBusy,
   matchesSessionIdentity,
 } from "../lib/session-runtime";
+import {
+  getSessionDraftKeyForSummary,
+  hasDraftComposerContent,
+  isUnsavedNewSession,
+  NEW_SESSION_DRAFT_KEY,
+} from "../lib/session-drafts";
 import type { SessionSummary } from "../lib/tauri";
 import { useI18n, type MessageKey } from "../i18n";
 import { OverlayScrollbarThumb, useOverlayScrollbar } from "./ui/OverlayScrollbar";
@@ -109,7 +115,9 @@ export const Sidebar: React.FC = () => {
   const { t } = useI18n();
   const sidebarOpen = usePiStore((s) => s.sidebarOpen);
   const sessions = usePiStore((s) => s.sessions);
+  const messages = usePiStore((s) => s.messages);
   const sessionState = usePiStore((s) => s.sessionState);
+  const sessionDrafts = usePiStore((s) => s.sessionDrafts);
   const streamingAssistant = usePiStore((s) => s.streamingAssistant);
   const activeTools = usePiStore((s) => s.activeTools);
   const liveBash = usePiStore((s) => s.liveBash);
@@ -745,6 +753,17 @@ export const Sidebar: React.FC = () => {
   const activeMenuPinned = actionMenu ? org.pinned.includes(activeMenuKey) : false;
   const activeMenuArchived = actionMenu ? org.archived.includes(activeMenuKey) : false;
   const activeMenuGroup = actionMenu ? org.sessionGroup[activeMenuKey] ?? null : null;
+  const isOnUnsavedNewSession = isUnsavedNewSession({
+    messagesCount: messages.length,
+    hasStreaming: Boolean(streamingAssistant || sessionState?.isStreaming),
+    hasLiveBash: Boolean(liveBash?.running),
+    sessionFile: sessionState?.sessionFile ?? processInfo?.sessionPath,
+    sessionId: sessionState?.sessionId,
+    knownSessions: sessions,
+  });
+  const hasNewSessionDraft =
+    !isOnUnsavedNewSession &&
+    hasDraftComposerContent(sessionDrafts[NEW_SESSION_DRAFT_KEY]);
 
   return (
     <aside
@@ -776,7 +795,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => void startNewSession()}
-            className="inline-flex items-center justify-center w-7 h-7 rounded-lg border-none bg-transparent cursor-pointer transition-colors"
+            className="relative inline-flex items-center justify-center w-7 h-7 rounded-lg border-none bg-transparent cursor-pointer transition-colors"
             style={{ color: "var(--text-secondary)" }}
             onMouseEnter={(e) => {
               e.currentTarget.style.background = "var(--bg-surface-hover)";
@@ -786,10 +805,26 @@ export const Sidebar: React.FC = () => {
               e.currentTarget.style.background = "transparent";
               e.currentTarget.style.color = "var(--text-secondary)";
             }}
-            title={t("sidebar.newSession")}
-            aria-label={t("sidebar.newSession")}
+            title={
+              hasNewSessionDraft
+                ? t("sidebar.newSessionDraft")
+                : t("sidebar.newSession")
+            }
+            aria-label={
+              hasNewSessionDraft
+                ? t("sidebar.newSessionDraft")
+                : t("sidebar.newSession")
+            }
           >
             <Plus size={15} strokeWidth={1.9} />
+            {hasNewSessionDraft && (
+              <span
+                aria-hidden="true"
+                data-testid="new-session-draft-dot"
+                className="pointer-events-none absolute top-1 right-1 w-[5px] h-[5px] rounded-full"
+                style={{ background: "var(--status-warn)" }}
+              />
+            )}
           </button>
         </div>
       </div>
@@ -1090,11 +1125,22 @@ export const Sidebar: React.FC = () => {
                                     {title}
                                   </span>
 
-                                  {isRunning && (
+                                  {isRunning ? (
                                     <span className="pi-session-meta shrink-0 flex items-center">
                                       <SessionRunningIndicator size="md" />
                                     </span>
-                                  )}
+                                  ) : !isActive &&
+                                    hasDraftComposerContent(
+                                      sessionDrafts[getSessionDraftKeyForSummary(session)]
+                                    ) ? (
+                                    <span
+                                      className="pi-session-meta shrink-0 text-[10px] font-medium"
+                                      style={{ color: "var(--status-warn)" }}
+                                      data-testid="session-draft-badge"
+                                    >
+                                      {t("sidebar.draftBadge")}
+                                    </span>
+                                  ) : null}
                                 </div>
 
                                 {/* Hover dropdown trigger (`⋯`) — zero opacity/transform animation to prevent WKWebView layer flicker */}

@@ -47,7 +47,21 @@ import {
   pushComposerUndo,
   stepComposerRedo,
   stepComposerUndo,
+  type ComposerHistoryState,
 } from "../lib/composer-history";
+import {
+  createEmptyDraft,
+  getSessionDraftKeyForPath,
+  getSessionDraftKeyForSummary,
+  hasAnyDraftState,
+  loadPersistedSessionDrafts,
+  NEW_SESSION_DRAFT_KEY,
+  recomputeDraftFilesForWorkspace,
+  resolveActiveSessionDraftKey,
+  savePersistedSessionDrafts,
+  type DraftModelRef,
+  type SessionDraft,
+} from "../lib/session-drafts";
 import {
   applyDocumentLang,
   applyDocumentTheme,
@@ -103,6 +117,8 @@ interface PendingRpcRequest {
 
 const pendingRequests = new Map<string, PendingRpcRequest>();
 const retireTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const draftHistories = new Map<string, ComposerHistoryState>();
+let persistDraftsTimer: ReturnType<typeof setTimeout> | null = null;
 let reqSeq = 0;
 let navSeq = 0;
 let listenersAttached = false;
@@ -167,6 +183,299 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         (isSessionRuntimeBusy(extractForegroundSlice(s)) ||
           hasInFlightWorkRequest(s.activeRuntimeId))
     );
+  };
+
+  const schedulePersistDrafts = (
+    drafts: Record<string, SessionDraft>,
+    immediate = false
+  ) => {
+    if (persistDraftsTimer) {
+      clearTimeout(persistDraftsTimer);
+      persistDraftsTimer = null;
+    }
+    if (immediate) {
+      savePersistedSessionDrafts(drafts);
+      return;
+    }
+    persistDraftsTimer = setTimeout(() => {
+      persistDraftsTimer = null;
+      savePersistedSessionDrafts(get().sessionDrafts);
+    }, 220);
+  };
+
+  const getActiveDraftKey = (s: PiDesktopStore = get()): string =>
+    resolveActiveSessionDraftKey({
+      messagesCount: s.messages.length,
+      hasStreaming: Boolean(s.streamingAssistant || s.sessionState?.isStreaming),
+      hasLiveBash: Boolean(s.liveBash?.running),
+      sessionFile: s.sessionState?.sessionFile,
+      processSessionPath: s.processInfo?.sessionPath,
+      sessionId: s.sessionState?.sessionId,
+      knownSessions: s.sessions,
+    });
+
+  const updateDraftForKey = (
+    key: string,
+    updater: (prev: SessionDraft) => SessionDraft,
+    options?: { immediate?: boolean }
+  ) => {
+    let nextDraftsRef: Record<string, SessionDraft> | null = null;
+    set((s) => {
+      const prev = s.sessionDrafts[key] ?? createEmptyDraft();
+      const next = updater(prev);
+      const keep = hasAnyDraftState(next, key);
+      if (!keep) {
+        if (!(key in s.sessionDrafts)) return {};
+        const copy = { ...s.sessionDrafts };
+        delete copy[key];
+        draftHistories.delete(key);
+        nextDraftsRef = copy;
+        return { sessionDrafts: copy };
+      }
+      const copy = {
+        ...s.sessionDrafts,
+        [key]: { ...next, updatedAt: Date.now() },
+      };
+      nextDraftsRef = copy;
+      return { sessionDrafts: copy };
+    });
+    if (nextDraftsRef) {
+      schedulePersistDrafts(nextDraftsRef, Boolean(options?.immediate));
+    }
+  };
+
+  const deleteDraftForKey = (key: string, immediate = true) => {
+    draftHistories.delete(key);
+    let nextDraftsRef: Record<string, SessionDraft> | null = null;
+    set((s) => {
+      if (!(key in s.sessionDrafts)) return {};
+      const copy = { ...s.sessionDrafts };
+      delete copy[key];
+      nextDraftsRef = copy;
+      return { sessionDrafts: copy };
+    });
+    if (nextDraftsRef) {
+      schedulePersistDrafts(nextDraftsRef, immediate);
+    }
+  };
+
+  const saveActiveDraft = (options?: {
+    immediate?: boolean;
+    overrideKey?: string;
+    cwdOverride?: string | null;
+    modelOverride?: DraftModelRef | null;
+    thinkingOverride?: ThinkingLevel | null;
+    clearModelOverride?: boolean;
+    clearThinkingOverride?: boolean;
+  }) => {
+    const s = get();
+    const key = options?.overrideKey ?? getActiveDraftKey(s);
+    if (
+      s.composerHistory.undoStack.length > 0 ||
+      s.composerHistory.redoStack.length > 0
+    ) {
+      draftHistories.set(key, s.composerHistory);
+    } else {
+      draftHistories.delete(key);
+    }
+    updateDraftForKey(
+      key,
+      (prev) => {
+        const hasContent =
+          s.composerText.trim().length > 0 ||
+          s.composerAttachments.length > 0 ||
+          s.composerFiles.length > 0;
+        const resolvedCwd =
+          options?.cwdOverride !== undefined
+            ? options.cwdOverride
+            : prev.cwd ||
+              (key === NEW_SESSION_DRAFT_KEY && hasContent && s.cwd
+                ? s.cwd
+                : null);
+        const resolvedModel = options?.clearModelOverride
+          ? null
+          : options?.modelOverride !== undefined
+          ? options.modelOverride
+          : prev.model;
+        const resolvedThinking = options?.clearThinkingOverride
+          ? null
+          : options?.thinkingOverride !== undefined
+          ? options.thinkingOverride
+          : prev.thinkingLevel;
+
+        return {
+          text: s.composerText,
+          attachments: s.composerAttachments,
+          files: s.composerFiles,
+          cwd: resolvedCwd,
+          model: resolvedModel,
+          thinkingLevel: resolvedThinking,
+          updatedAt: Date.now(),
+        };
+      },
+      { immediate: options?.immediate }
+    );
+  };
+
+  const rehydrateDraftAttachments = async (
+    draftKey: string,
+    attachments: PiDesktopStore["composerAttachments"]
+  ) => {
+    const missingData = attachments.filter((a) => !a.data && a.path);
+    if (missingData.length === 0 || !isTauriRuntime()) return;
+
+    const loaded = new Map<string, string>();
+    await Promise.all(
+      missingData.map(async (att) => {
+        if (!att.path) return;
+        try {
+          const payload = await backend.readImageFile(att.path);
+          if (payload?.data) {
+            loaded.set(att.id, payload.data);
+          }
+        } catch {
+          // Image file may have been moved/deleted since draft was saved
+        }
+      })
+    );
+    if (loaded.size === 0) return;
+
+    set((s) => {
+      const updateList = (list: PiDesktopStore["composerAttachments"]) =>
+        list.map((a) => (loaded.has(a.id) ? { ...a, data: loaded.get(a.id)! } : a));
+      const nextDraft = s.sessionDrafts[draftKey]
+        ? {
+            ...s.sessionDrafts[draftKey],
+            attachments: updateList(s.sessionDrafts[draftKey].attachments),
+          }
+        : undefined;
+      const isCurrentlyActive = getActiveDraftKey(s) === draftKey;
+      return {
+        ...(nextDraft
+          ? { sessionDrafts: { ...s.sessionDrafts, [draftKey]: nextDraft } }
+          : {}),
+        ...(isCurrentlyActive
+          ? { composerAttachments: updateList(s.composerAttachments) }
+          : {}),
+      };
+    });
+  };
+
+  const restoreComposerFromDraft = (
+    key: string,
+    options?: {
+      targetCwd?: string | null;
+      fallbackComposer?: {
+        text: string;
+        attachments: PiDesktopStore["composerAttachments"];
+        files: PiDesktopStore["composerFiles"];
+      };
+    }
+  ): SessionDraft | null => {
+    const draft = get().sessionDrafts[key] ?? null;
+    const rawFiles = draft
+      ? draft.files
+      : options?.fallbackComposer?.files ?? [];
+    const targetCwd = options?.targetCwd ?? draft?.cwd ?? get().cwd ?? null;
+    const files =
+      draft && targetCwd && draft.cwd && targetCwd !== draft.cwd
+        ? recomputeDraftFilesForWorkspace(rawFiles, targetCwd)
+        : rawFiles;
+    const text = draft ? draft.text : options?.fallbackComposer?.text ?? "";
+    const attachments = draft
+      ? draft.attachments
+      : options?.fallbackComposer?.attachments ?? [];
+    const history = draftHistories.get(key) ?? emptyComposerHistory();
+
+    set({
+      composerText: text,
+      composerAttachments: attachments,
+      composerFiles: files,
+      composerHistory: history,
+    });
+
+    if (attachments.some((a) => !a.data && a.path)) {
+      void rehydrateDraftAttachments(key, attachments);
+    }
+
+    return draft;
+  };
+
+  const applyDraftModelAndThinking = async (
+    rid: number,
+    draft: SessionDraft | null,
+    expectedNav: number
+  ) => {
+    if (!draft || (!draft.model && !draft.thinkingLevel)) return;
+    if (expectedNav !== navSeq || get().activeRuntimeId !== rid) return;
+
+    try {
+      if (draft.model) {
+        const cur = get().sessionState?.model;
+        const alreadyMatches =
+          cur?.provider === draft.model.provider && cur?.id === draft.model.id;
+        if (!alreadyMatches) {
+          const models = get().availableModels;
+          const exists =
+            models.length === 0 ||
+            models.some(
+              (m) =>
+                m.provider === draft.model!.provider && m.id === draft.model!.id
+            );
+          if (exists) {
+            const appliedModel = await get().sendRpc<PiModel>(
+              {
+                type: "set_model",
+                provider: draft.model.provider,
+                modelId: draft.model.id,
+              },
+              15_000,
+              rid
+            );
+            if (expectedNav !== navSeq || get().activeRuntimeId !== rid) return;
+            const [levelsRes, stateRes] = await Promise.all([
+              get().sendRpc<{ levels: ThinkingLevel[] }>(
+                { type: "get_available_thinking_levels" },
+                15_000,
+                rid
+              ),
+              get().sendRpc<RpcSessionState>({ type: "get_state" }, 15_000, rid),
+            ]);
+            if (expectedNav !== navSeq || get().activeRuntimeId !== rid) return;
+            set({
+              sessionState: { ...stateRes, model: appliedModel },
+              availableThinkingLevels: levelsRes?.levels?.length
+                ? levelsRes.levels
+                : ["off"],
+            });
+          }
+        }
+      }
+
+      if (draft.thinkingLevel) {
+        if (expectedNav !== navSeq || get().activeRuntimeId !== rid) return;
+        const curLevel = get().sessionState?.thinkingLevel;
+        const supported = get().availableThinkingLevels;
+        if (
+          curLevel !== draft.thinkingLevel &&
+          supported.includes(draft.thinkingLevel)
+        ) {
+          await get().sendRpc(
+            { type: "set_thinking_level", level: draft.thinkingLevel },
+            15_000,
+            rid
+          );
+          if (expectedNav !== navSeq || get().activeRuntimeId !== rid) return;
+          set((s) => ({
+            sessionState: s.sessionState
+              ? { ...s.sessionState, thinkingLevel: draft.thinkingLevel! }
+              : s.sessionState,
+          }));
+        }
+      }
+    } catch {
+      // Non-fatal: model/provider may no longer be available since draft was saved
+    }
   };
 
   const findBackgroundBySession = (session: {
@@ -594,6 +903,16 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             : [...s.piInstallLogs, ev],
       }));
     });
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("beforeunload", () => {
+        if (persistDraftsTimer) {
+          clearTimeout(persistDraftsTimer);
+          persistDraftsTimer = null;
+        }
+        savePersistedSessionDrafts(get().sessionDrafts);
+      });
+    }
   };
 
   return {
@@ -651,6 +970,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     composerFiles: [],
     composerHistory: emptyComposerHistory(),
     promptHistory: [],
+    sessionDrafts: loadPersistedSessionDrafts(),
 
     extensionDialogs: [],
     extensionStatuses: {},
@@ -921,13 +1241,19 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             : null;
         const hidden = loadHiddenWorkspaces();
         const visibleWorkspaces = filterVisibleWorkspaces(workspaces, hidden);
-        const startCwd = savedCwd || visibleWorkspaces[0] || defaultCwd;
+        const persistedNewDraft = get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null;
+        const fallbackCwd = savedCwd || visibleWorkspaces[0] || defaultCwd;
+        let startCwd = persistedNewDraft?.cwd || fallbackCwd;
 
         set({
           installation: install,
           cwd: startCwd,
           knownWorkspaces: filterVisibleWorkspaces(workspaces, hidden, startCwd),
         });
+
+        if (persistedNewDraft) {
+          restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd });
+        }
 
         if (install.version && !install.isExactCompat) {
           const cmp = compareSemver(install.version, PI_COMPAT_VERSION);
@@ -951,21 +1277,59 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
 
         await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
+
+        let proc;
+        try {
+          proc = await backend.rpcStart({
+            cwd: startCwd,
+            continueRecent: false,
+            keepPrevious: false,
+          });
+        } catch (startErr) {
+          if (startCwd !== fallbackCwd) {
+            // Draft workspace directory may have been deleted; gracefully fall back
+            startCwd = fallbackCwd;
+            set({
+              cwd: startCwd,
+              knownWorkspaces: filterVisibleWorkspaces(workspaces, hidden, startCwd),
+            });
+            updateDraftForKey(
+              NEW_SESSION_DRAFT_KEY,
+              (prev) => ({
+                ...prev,
+                cwd: startCwd,
+                files: recomputeDraftFilesForWorkspace(prev.files, startCwd),
+              }),
+              { immediate: true }
+            );
+            restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd });
+            proc = await backend.rpcStart({
+              cwd: startCwd,
+              continueRecent: false,
+              keepPrevious: false,
+            });
+          } else {
+            throw startErr;
+          }
+        }
+
         const trust = await backend.getTrustStatus(startCwd);
-        set({ trustStatus: trust });
-
-        const proc = await backend.rpcStart({
-          cwd: startCwd,
-          continueRecent: false,
-          keepPrevious: false,
+        set({
+          trustStatus: trust,
+          activeRuntimeId: proc.runtimeId,
+          processInfo: proc,
         });
-        set({ activeRuntimeId: proc.runtimeId, processInfo: proc });
 
+        const bootNav = navSeq;
         await Promise.all([
           get().syncSessionFromRpc(proc.runtimeId),
           get().refreshSessions(),
           get().refreshProviders(true),
         ]);
+
+        if (persistedNewDraft) {
+          await applyDraftModelAndThinking(proc.runtimeId, persistedNewDraft, bootNav);
+        }
 
         const rawLogs = await backend.rpcGetRawLogs();
         set({ rawLogs, initialized: true, connecting: false });
@@ -1070,10 +1434,61 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       if (!newCwd) return;
       const myNav = ++navSeq;
       const busy = isForegroundBusy();
+      const outgoingKey = getActiveDraftKey();
+      const wasNewSession = outgoingKey === NEW_SESSION_DRAFT_KEY;
       const oldIdleId = busy ? null : get().activeRuntimeId;
+
+      if (wasNewSession && !openRecent) {
+        // User is choosing the workspace for the New Session currently being composed:
+        // preserve unsent text, images, files (re-rooted to newCwd), undo history, model & thinking!
+        const cur = get();
+        const adjustedFiles = recomputeDraftFilesForWorkspace(
+          cur.composerFiles,
+          newCwd
+        );
+        set({ composerFiles: adjustedFiles });
+        saveActiveDraft({
+          immediate: true,
+          overrideKey: NEW_SESSION_DRAFT_KEY,
+          cwdOverride: newCwd,
+        });
+      } else {
+        // Leaving an existing session (or opening recent in newCwd): save outgoing draft first
+        saveActiveDraft({ immediate: true, overrideKey: outgoingKey });
+        if (!openRecent) {
+          // Switching workspace from an existing session opens the New Session in `newCwd`
+          const existingNew = get().sessionDrafts[NEW_SESSION_DRAFT_KEY];
+          if (existingNew) {
+            const adjustedFiles = recomputeDraftFilesForWorkspace(
+              existingNew.files,
+              newCwd
+            );
+            updateDraftForKey(
+              NEW_SESSION_DRAFT_KEY,
+              (prev) => ({
+                ...prev,
+                cwd: newCwd,
+                files: adjustedFiles,
+              }),
+              { immediate: true }
+            );
+          } else {
+            updateDraftForKey(
+              NEW_SESSION_DRAFT_KEY,
+              (prev) => ({ ...prev, cwd: newCwd }),
+              { immediate: true }
+            );
+          }
+          restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: newCwd });
+        }
+      }
 
       if (busy) {
         parkForegroundToBackground();
+        if (!openRecent) {
+          // parkForegroundToBackground clears composer; restore the new-session draft immediately
+          restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: newCwd });
+        }
       } else {
         set((s) => ({
           activeRuntimeId: null,
@@ -1137,6 +1552,16 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }));
         await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
         await get().syncSessionFromRpc(proc.runtimeId);
+        if (myNav !== navSeq) return;
+
+        let targetDraft: SessionDraft | null;
+        if (openRecent) {
+          const openedKey = getActiveDraftKey();
+          targetDraft = restoreComposerFromDraft(openedKey, { targetCwd: newCwd });
+        } else {
+          targetDraft = get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null;
+        }
+        await applyDraftModelAndThinking(proc.runtimeId, targetDraft, myNav);
         await get().refreshSessions();
         if (myNav === navSeq) {
           set({ connecting: false });
@@ -1161,27 +1586,142 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     },
 
     startNewSession: async () => {
-      const { sendRpc, processInfo, activeRuntimeId, cwd } = get();
+      const current = get();
+      const outgoingKey = getActiveDraftKey(current);
+
+      // Already on an active unsaved New Session: preserve its draft & simply focus composer
+      if (
+        outgoingKey === NEW_SESSION_DRAFT_KEY &&
+        current.processInfo?.running &&
+        current.activeRuntimeId !== null &&
+        !isForegroundBusy()
+      ) {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("pi-desktop:focus-composer"));
+        }
+        return;
+      }
+
+      // Save outgoing session's draft before leaving it
+      if (outgoingKey !== NEW_SESSION_DRAFT_KEY) {
+        saveActiveDraft({ immediate: true, overrideKey: outgoingKey });
+      }
+
+      const newDraft = get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null;
+      const targetCwd = newDraft?.cwd || current.cwd;
+      const myNav = ++navSeq;
+      const busy = isForegroundBusy();
+      const needsRespawn =
+        busy ||
+        !current.processInfo?.running ||
+        current.activeRuntimeId === null ||
+        Boolean(targetCwd && targetCwd !== current.cwd);
+
       try {
-        // If current session is running, park it into background and spawn a fresh runtime
-        if (isForegroundBusy()) {
-          const myNav = ++navSeq;
-          parkForegroundToBackground();
+        if (needsRespawn) {
+          const oldIdleId = busy ? null : current.activeRuntimeId;
+          if (busy) {
+            parkForegroundToBackground();
+          } else {
+            set((s) => ({
+              activeRuntimeId: null,
+              processInfo: null,
+              sessionState: null,
+              sessionStats: null,
+              messages: [],
+              streamingAssistant: null,
+              activeTools: {},
+              liveBash: null,
+              steeringQueue: [],
+              followUpQueue: [],
+              retryNotice: null,
+              compactionReason: null,
+              extensionStatuses: {},
+              extensionWidgets: {},
+              treeData: null,
+              forkCandidates: [],
+              extensionDialogs:
+                oldIdleId !== null
+                  ? s.extensionDialogs.filter((d) => d.runtimeId !== oldIdleId)
+                  : s.extensionDialogs,
+            }));
+          }
+
+          restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd });
           set({ connecting: true, connectionError: null });
-          const proc = await backend.rpcStart({
-            cwd,
-            continueRecent: false,
-            keepPrevious: true,
-          });
+
+          let effectiveCwd = targetCwd;
+          let proc;
+          try {
+            proc = await backend.rpcStart({
+              cwd: effectiveCwd,
+              continueRecent: false,
+              keepPrevious: true,
+            });
+          } catch (spawnErr) {
+            if (effectiveCwd !== current.cwd && current.cwd) {
+              // Saved draft workspace no longer exists; fall back to current workspace
+              effectiveCwd = current.cwd;
+              updateDraftForKey(
+                NEW_SESSION_DRAFT_KEY,
+                (prev) => ({
+                  ...prev,
+                  cwd: effectiveCwd,
+                  files: recomputeDraftFilesForWorkspace(prev.files, effectiveCwd),
+                }),
+                { immediate: true }
+              );
+              restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, {
+                targetCwd: effectiveCwd,
+              });
+              proc = await backend.rpcStart({
+                cwd: effectiveCwd,
+                continueRecent: false,
+                keepPrevious: true,
+              });
+            } else {
+              throw spawnErr;
+            }
+          }
+
           if (myNav !== navSeq) {
             void backend.rpcStop(proc.runtimeId);
+            if (oldIdleId !== null) void backend.rpcStop(oldIdleId);
             return;
           }
-          set({
+          if (oldIdleId !== null && oldIdleId !== proc.runtimeId) {
+            void backend.rpcStop(oldIdleId);
+          }
+
+          if (typeof localStorage !== "undefined" && effectiveCwd) {
+            localStorage.setItem("pi_desktop_last_cwd", effectiveCwd);
+          }
+          const trust = await backend.getTrustStatus(effectiveCwd);
+          if (myNav !== navSeq) return;
+
+          const hidden = loadHiddenWorkspaces();
+          if (hidden.delete(effectiveCwd)) {
+            saveHiddenWorkspaces(hidden);
+          }
+
+          set((s) => ({
+            cwd: effectiveCwd,
             activeRuntimeId: proc.runtimeId,
             processInfo: proc,
-          });
+            trustStatus: trust,
+            knownWorkspaces: s.knownWorkspaces.includes(effectiveCwd)
+              ? s.knownWorkspaces
+              : [effectiveCwd, ...s.knownWorkspaces],
+          }));
+          if (effectiveCwd !== current.cwd) {
+            await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
+          }
           await get().syncSessionFromRpc(proc.runtimeId);
+          await applyDraftModelAndThinking(
+            proc.runtimeId,
+            get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null,
+            myNav
+          );
           await get().refreshSessions();
           if (myNav === navSeq) {
             set({ connecting: false });
@@ -1189,13 +1729,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           return;
         }
 
-        if (!processInfo?.running || activeRuntimeId === null) {
-          await get().switchWorkspace(cwd, false);
-          return;
-        }
-        const myNav = ++navSeq;
-        const rid = activeRuntimeId;
-        const res = await sendRpc<{ cancelled: boolean }>(
+        const rid = current.activeRuntimeId!;
+        const res = await get().sendRpc<{ cancelled: boolean }>(
           { type: "new_session" },
           45000,
           rid
@@ -1216,10 +1751,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           treeData: null,
           forkCandidates: [],
         });
+        restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd });
         await get().syncSessionFromRpc(rid);
+        await applyDraftModelAndThinking(
+          rid,
+          get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null,
+          myNav
+        );
         await get().refreshSessions();
       } catch (err) {
-        set({ connecting: false });
+        if (myNav === navSeq) {
+          set({ connecting: false });
+        }
         pushToast(
           `Failed starting new session: ${err instanceof Error ? err.message : String(err)}`,
           "error"
@@ -1244,6 +1787,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         return;
       }
 
+      // Always snapshot outgoing session's draft (including unsaved New Session draft!) before switching
+      saveActiveDraft({ immediate: true });
+
+      const targetKey = getSessionDraftKeyForSummary(session);
       const myNav = ++navSeq;
       const busy = isForegroundBusy();
 
@@ -1290,14 +1837,19 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
               dynamicCommands: latestBg.dynamicCommands,
               extensionStatuses: latestBg.extensionStatuses,
               extensionWidgets: latestBg.extensionWidgets,
-              composerText: latestBg.composerText,
-              composerAttachments: latestBg.composerAttachments,
-              composerFiles: latestBg.composerFiles ?? [],
-              composerHistory: emptyComposerHistory(),
               forkCandidates: [],
               treeData: null,
               backgroundSessions: nextBg,
             };
+          });
+
+          const targetDraft = restoreComposerFromDraft(targetKey, {
+            targetCwd: latestBg.cwd,
+            fallbackComposer: {
+              text: latestBg.composerText,
+              attachments: latestBg.composerAttachments,
+              files: latestBg.composerFiles ?? [],
+            },
           });
 
           if (oldIdleId !== null && oldIdleId !== bg.runtimeId) {
@@ -1307,6 +1859,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           await get().refreshSettings();
           if (!isForegroundBusy()) {
             await get().syncSessionFromRpc(bg.runtimeId);
+            await applyDraftModelAndThinking(bg.runtimeId, targetDraft, myNav);
           }
           await get().refreshSessions();
           return;
@@ -1358,7 +1911,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             treeData: null,
             forkCandidates: [],
           });
+          const targetDraft = restoreComposerFromDraft(targetKey, {
+            targetCwd: session.cwd || latest.cwd,
+          });
           await get().syncSessionFromRpc(rid);
+          await applyDraftModelAndThinking(rid, targetDraft, myNav);
           await get().refreshSessions();
           return;
         }
@@ -1392,6 +1949,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }));
         }
 
+        const targetDraft = restoreComposerFromDraft(targetKey, { targetCwd });
         set({ connecting: true, connectionError: null });
         if (typeof localStorage !== "undefined" && targetCwd) {
           localStorage.setItem("pi_desktop_last_cwd", targetCwd);
@@ -1430,6 +1988,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }));
         await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
         await get().syncSessionFromRpc(proc.runtimeId);
+        await applyDraftModelAndThinking(proc.runtimeId, targetDraft, myNav);
         if (myNav === navSeq) {
           set({ connecting: false });
         }
@@ -1462,16 +2021,22 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           get().sessionState?.sessionFile === sessionPath ||
           get().processInfo?.sessionPath === sessionPath;
 
-        if (isCurrent && isForegroundBusy()) {
+        if (isCurrent) {
           const oldId = get().activeRuntimeId;
           set({
             activeRuntimeId: null,
             processInfo: null,
+            sessionState: null,
+            messages: [],
             streamingAssistant: null,
             activeTools: {},
             liveBash: null,
             retryNotice: null,
             compactionReason: null,
+            composerText: "",
+            composerAttachments: [],
+            composerFiles: [],
+            composerHistory: emptyComposerHistory(),
           });
           if (oldId !== null) {
             await backend.rpcStop(oldId);
@@ -1479,6 +2044,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
 
         await backend.deleteSession(sessionPath);
+        deleteDraftForKey(getSessionDraftKeyForPath(sessionPath), true);
         await get().refreshSessions();
         if (isCurrent) {
           await get().startNewSession();
@@ -1564,6 +2130,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           get().refreshKeybindings({ forceWarn: true }),
         ]);
         await get().syncSessionFromRpc(proc.runtimeId);
+        await applyDraftModelAndThinking(
+          proc.runtimeId,
+          get().sessionDrafts[getActiveDraftKey()] ?? null,
+          myNav
+        );
         await get().refreshProviders(true);
         if (!options?.silentToast) {
           pushToast(tr("toast.runtimeReloaded"), "success");
@@ -1579,9 +2150,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       }
     },
 
-    setComposerText: (text, options) =>
+    setComposerText: (text, options) => {
+      let changed = false;
       set((s) => {
         if (text === s.composerText) return {};
+        changed = true;
         if (options?.recordHistory === false) {
           return { composerText: text };
         }
@@ -1604,9 +2177,14 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           composerText: text,
           composerHistory: nextHistory,
         };
-      }),
+      });
+      if (changed) {
+        saveActiveDraft();
+      }
+    },
 
-    addComposerAttachments: (items) =>
+    addComposerAttachments: (items) => {
+      let changed = false;
       set((s) => {
         if (items.length === 0) return {};
         const existingPaths = new Set(
@@ -1621,6 +2199,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           return true;
         });
         if (toAdd.length === 0) return {};
+        changed = true;
         const nextAttachments = [...s.composerAttachments, ...toAdd];
         const nextHistory = pushComposerUndo(
           s.composerHistory,
@@ -1641,12 +2220,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           composerAttachments: nextAttachments,
           composerHistory: nextHistory,
         };
-      }),
+      });
+      if (changed) {
+        saveActiveDraft({ immediate: true });
+      }
+    },
 
-    removeComposerAttachment: (id) =>
+    removeComposerAttachment: (id) => {
+      let changed = false;
       set((s) => {
         const nextAttachments = s.composerAttachments.filter((a) => a.id !== id);
         if (nextAttachments.length === s.composerAttachments.length) return {};
+        changed = true;
         const nextHistory = pushComposerUndo(
           s.composerHistory,
           {
@@ -1666,9 +2251,14 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           composerAttachments: nextAttachments,
           composerHistory: nextHistory,
         };
-      }),
+      });
+      if (changed) {
+        saveActiveDraft({ immediate: true });
+      }
+    },
 
-    addComposerFiles: (items) =>
+    addComposerFiles: (items) => {
+      let changed = false;
       set((s) => {
         if (items.length === 0) return {};
         const seen = new Set(s.composerFiles.map((f) => f.path));
@@ -1678,6 +2268,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           return true;
         });
         if (toAdd.length === 0) return {};
+        changed = true;
         const nextFiles = [...s.composerFiles, ...toAdd];
         const nextHistory = pushComposerUndo(
           s.composerHistory,
@@ -1698,12 +2289,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           composerFiles: nextFiles,
           composerHistory: nextHistory,
         };
-      }),
+      });
+      if (changed) {
+        saveActiveDraft({ immediate: true });
+      }
+    },
 
-    removeComposerFile: (id) =>
+    removeComposerFile: (id) => {
+      let changed = false;
       set((s) => {
         const nextFiles = s.composerFiles.filter((f) => f.id !== id);
         if (nextFiles.length === s.composerFiles.length) return {};
+        changed = true;
         const nextHistory = pushComposerUndo(
           s.composerHistory,
           {
@@ -1723,7 +2320,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           composerFiles: nextFiles,
           composerHistory: nextHistory,
         };
-      }),
+      });
+      if (changed) {
+        saveActiveDraft({ immediate: true });
+      }
+    },
 
     removeLastComposerBlock: () => {
       const s = get();
@@ -1745,6 +2346,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           { coalesce: false }
         );
         set({ composerFiles: nextFiles, composerHistory: nextHistory });
+        saveActiveDraft({ immediate: true });
         return true;
       }
       if (s.composerAttachments.length > 0) {
@@ -1765,6 +2367,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           { coalesce: false }
         );
         set({ composerAttachments: nextAttachments, composerHistory: nextHistory });
+        saveActiveDraft({ immediate: true });
         return true;
       }
       return false;
@@ -1785,6 +2388,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         composerFiles: restored.files,
         composerHistory: history,
       });
+      saveActiveDraft();
       return Math.min(restored.cursor, restored.text.length);
     },
 
@@ -1803,6 +2407,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         composerFiles: restored.files,
         composerHistory: history,
       });
+      saveActiveDraft();
       return Math.min(restored.cursor, restored.text.length);
     },
 
@@ -1846,6 +2451,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const excludeFromContext = text.startsWith("!!");
         const command = (excludeFromContext ? text.slice(2) : text.slice(1)).trim();
         if (command) {
+          const outgoingKey = getActiveDraftKey();
+          if (!isDirectOverride) {
+            deleteDraftForKey(outgoingKey, true);
+          }
           set((s) => ({
             composerText: "",
             composerAttachments: [],
@@ -1864,13 +2473,15 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const cmdName = (spaceIdx === -1 ? text.slice(1) : text.slice(1, spaceIdx)).toLowerCase();
         const arg = spaceIdx === -1 ? "" : text.slice(spaceIdx + 1).trim();
 
-        const clearComposer = () =>
+        const clearComposer = () => {
           set({
             composerText: "",
             composerAttachments: [],
             composerFiles: [],
             composerHistory: emptyComposerHistory(),
           });
+          saveActiveDraft({ immediate: true });
+        };
 
         switch (cmdName) {
           case "settings":
@@ -2065,6 +2676,15 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             }))
           : undefined;
 
+      const outgoingDraftKey = getActiveDraftKey();
+      const prevDraftBeforeSend = !isDirectOverride
+        ? get().sessionDrafts[outgoingDraftKey] ?? null
+        : null;
+
+      if (!isDirectOverride) {
+        deleteDraftForKey(outgoingDraftKey, true);
+      }
+
       set((s) =>
         isDirectOverride
           ? { scrollToBottomNonce: s.scrollToBottomNonce + 1 }
@@ -2116,12 +2736,19 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }
         }
       } catch (err) {
-        // Restore editor on preflight error only if still on the same runtime
+        // Restore editor & draft on preflight error only if still on the same runtime
         if (!isDirectOverride && get().activeRuntimeId === rid) {
           set({
             composerText: raw,
             composerAttachments: attachments,
             composerFiles: files,
+          });
+          saveActiveDraft({
+            immediate: true,
+            overrideKey: outgoingDraftKey,
+            cwdOverride: prevDraftBeforeSend?.cwd,
+            modelOverride: prevDraftBeforeSend?.model,
+            thinkingOverride: prevDraftBeforeSend?.thinkingLevel,
           });
         }
         pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -2394,9 +3021,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }),
           get().sendRpc<RpcSessionState>({ type: "get_state" }),
         ]);
+        const nextLevels = levelsRes?.levels?.length ? levelsRes.levels : (["off"] as ThinkingLevel[]);
         set({
           sessionState: { ...stateRes, model },
-          availableThinkingLevels: levelsRes?.levels?.length ? levelsRes.levels : ["off"],
+          availableThinkingLevels: nextLevels,
+        });
+        const activeKey = getActiveDraftKey();
+        saveActiveDraft({
+          immediate: true,
+          overrideKey: activeKey,
+          cwdOverride: activeKey === NEW_SESSION_DRAFT_KEY ? get().cwd || null : undefined,
+          modelOverride: { provider: model.provider, id: model.id },
+          thinkingOverride: stateRes.thinkingLevel ?? undefined,
         });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -2423,6 +3059,14 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             : s.sessionState,
           availableThinkingLevels: levelsRes?.levels?.length ? levelsRes.levels : ["off"],
         }));
+        const activeKey = getActiveDraftKey();
+        saveActiveDraft({
+          immediate: true,
+          overrideKey: activeKey,
+          cwdOverride: activeKey === NEW_SESSION_DRAFT_KEY ? get().cwd || null : undefined,
+          modelOverride: { provider: res.model.provider, id: res.model.id },
+          thinkingOverride: res.thinkingLevel,
+        });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
@@ -2436,6 +3080,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             ? { ...s.sessionState, thinkingLevel: level }
             : s.sessionState,
         }));
+        const activeKey = getActiveDraftKey();
+        saveActiveDraft({
+          immediate: true,
+          overrideKey: activeKey,
+          cwdOverride: activeKey === NEW_SESSION_DRAFT_KEY ? get().cwd || null : undefined,
+          thinkingOverride: level,
+        });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
@@ -2455,6 +3106,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             ? { ...s.sessionState, thinkingLevel: res.level }
             : s.sessionState,
         }));
+        const activeKey = getActiveDraftKey();
+        saveActiveDraft({
+          immediate: true,
+          overrideKey: activeKey,
+          cwdOverride: activeKey === NEW_SESSION_DRAFT_KEY ? get().cwd || null : undefined,
+          thinkingOverride: res.level,
+        });
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
@@ -2533,6 +3191,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     forkFromEntry: async (entryId: string) => {
       try {
+        saveActiveDraft({ immediate: true });
         const res = await get().sendRpc<{ text: string; cancelled: boolean }>({
           type: "fork",
           entryId,
@@ -2541,11 +3200,17 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           pushToast(tr("toast.cancelledByExtension"), "info");
           return;
         }
-        set({ activeModal: null });
-        if (res?.text) {
-          get().setComposerText(res.text, { coalesce: false });
-        }
+        set({
+          activeModal: null,
+          composerText: res?.text ?? "",
+          composerAttachments: [],
+          composerFiles: [],
+          composerHistory: emptyComposerHistory(),
+        });
         await get().syncSessionFromRpc();
+        if (res?.text) {
+          saveActiveDraft({ immediate: true });
+        }
         await get().refreshSessions();
         pushToast(tr("toast.forked"), "success");
       } catch (err) {
@@ -2555,11 +3220,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     cloneSession: async () => {
       try {
+        saveActiveDraft({ immediate: true });
         const res = await get().sendRpc<{ cancelled: boolean }>({ type: "clone" });
         if (res?.cancelled) {
           pushToast(tr("toast.cancelledByExtension"), "info");
           return;
         }
+        set({
+          composerText: "",
+          composerAttachments: [],
+          composerFiles: [],
+          composerHistory: emptyComposerHistory(),
+        });
         await get().syncSessionFromRpc();
         await get().refreshSessions();
         pushToast(tr("toast.cloned"), "success");

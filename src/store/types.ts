@@ -35,6 +35,7 @@ import type {
 } from "../lib/tauri";
 import type { LocaleSetting, ResolvedLocale } from "../i18n/core";
 import type { ComposerHistoryState } from "../lib/composer-history";
+import type { SessionDraft } from "../lib/session-drafts";
 import type { ThemeSetting } from "./preferences";
 
 export type ExtensionsTab = "mcp" | "skills" | "packages" | "prompts" | "desktop";
@@ -238,12 +239,13 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   keybindings: Record<string, unknown>;
   autoRetryEnabled: boolean;
 
-  // Composer state
+  // Composer state & per-session drafts
   composerText: string;
   composerAttachments: ComposerAttachment[];
   composerFiles: ComposerFileAttachment[];
   composerHistory: ComposerHistoryState;
   promptHistory: string[];
+  sessionDrafts: Record<string, SessionDraft>;
 
   // Extension UI subprotocol
   extensionDialogs: TaggedExtensionUIRequest[];

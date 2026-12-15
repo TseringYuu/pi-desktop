@@ -33,6 +33,8 @@ export const zhCN = {
   // Sidebar
   "sidebar.toggle": "切换侧边栏 (⌘B)",
   "sidebar.newSession": "新会话 (⌘N)",
+  "sidebar.newSessionDraft": "新会话 · 有未发送草稿 (⌘N)",
+  "sidebar.draftBadge": "草稿",
   "sidebar.searchSessions": "搜索会话...",
   "sidebar.sessions": "会话",
   "sidebar.currentWorkspace": "当前工作区",
