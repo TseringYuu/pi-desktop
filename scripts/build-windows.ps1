@@ -6,12 +6,12 @@ $ErrorActionPreference = "Stop"
 
 function Invoke-Checked {
   param(
-    [Parameter(Mandatory = $true)][string]$Command,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Arguments
+    [Parameter(Mandatory = $true)][string]$Label,
+    [Parameter(Mandatory = $true)][scriptblock]$Action
   )
-  & $Command @Arguments
+  & $Action
   if ($LASTEXITCODE -ne 0) {
-    throw "Command failed with exit code ${LASTEXITCODE}: $Command $($Arguments -join ' ')"
+    throw "Command failed with exit code ${LASTEXITCODE}: $Label"
   }
 }
 
@@ -28,25 +28,25 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Test-Path "node_modules")) {
-  Invoke-Checked pnpm install --frozen-lockfile
+  Invoke-Checked "pnpm install" { pnpm install --frozen-lockfile }
 }
 
 if (-not $SkipChecks) {
   Write-Host "Running frontend & Rust checks..."
-  Invoke-Checked pnpm lint
-  Invoke-Checked pnpm typecheck
+  Invoke-Checked "pnpm lint" { pnpm lint }
+  Invoke-Checked "pnpm typecheck" { pnpm typecheck }
   Push-Location "src-tauri"
   try {
-    Invoke-Checked cargo fmt --check
-    Invoke-Checked cargo clippy --all-targets -- -D warnings
-    Invoke-Checked cargo test
+    Invoke-Checked "cargo fmt --check" { cargo fmt --check }
+    Invoke-Checked "cargo clippy" { cargo clippy --all-targets "--" -D warnings }
+    Invoke-Checked "cargo test" { cargo test }
   } finally {
     Pop-Location
   }
 }
 
 Write-Host "Building pi desktop Windows installers (NSIS .exe & WiX .msi)..."
-Invoke-Checked pnpm tauri build --bundles nsis,msi
+Invoke-Checked "pnpm tauri build" { pnpm tauri build --bundles nsis,msi }
 
 $BundleRoot = Join-Path $RepoRoot "src-tauri\target\release\bundle"
 $ReleaseDir = Join-Path $BundleRoot "release"

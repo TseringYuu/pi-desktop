@@ -127,6 +127,8 @@ fn write_json_atomic(path: &Path, value: &Value, private_mode: bool) -> Result<(
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = private_mode;
 
     fs::rename(&tmp, path).map_err(|e| format!("Failed saving file: {}", e))?;
     Ok(())

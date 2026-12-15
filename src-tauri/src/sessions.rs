@@ -291,7 +291,7 @@ pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
         }
     }
 
-    results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    results.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     results
 }
 
