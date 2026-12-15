@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CornerDownLeft, File, Folder, Square } from "lucide-react";
+import { CornerDownLeft, CornerDownRight, File, Folder, ListPlus, Square } from "lucide-react";
+import { isMacPlatform } from "../lib/platform";
 import { usePiStore, type ComposerAttachment } from "../store/usePiStore";
 import { BUILTIN_SLASH_COMMANDS } from "../protocol/pi-cli-commands";
 import { extractUserPlainText, type UserMessage } from "../protocol/pi-rpc";
@@ -73,6 +74,8 @@ export const Composer: React.FC = () => {
   const abortActive = usePiStore((s) => s.abortActive);
   const dequeueToEditor = usePiStore((s) => s.dequeueToEditor);
   const sessionState = usePiStore((s) => s.sessionState);
+  const streamingAssistant = usePiStore((s) => s.streamingAssistant);
+  const activeTools = usePiStore((s) => s.activeTools);
   const dynamicCommands = usePiStore((s) => s.dynamicCommands);
   const steeringQueue = usePiStore((s) => s.steeringQueue);
   const followUpQueue = usePiStore((s) => s.followUpQueue);
@@ -95,6 +98,17 @@ export const Composer: React.FC = () => {
   const [overflowsMaxLines, setOverflowsMaxLines] = useState(false);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [draftBeforeHistory, setDraftBeforeHistory] = useState<string>("");
+  const [busyMenuOpen, setBusyMenuOpen] = useState(false);
+  const busyMenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearBusyMenuTimer = useCallback(() => {
+    if (busyMenuCloseTimerRef.current !== null) {
+      clearTimeout(busyMenuCloseTimerRef.current);
+      busyMenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearBusyMenuTimer(), [clearBusyMenuTimer]);
 
   // Merge prompts sent during this launch with past user messages in the active session
   // (newest first, deduplicated) so ArrowUp history recall works immediately on reopened sessions too.
@@ -199,12 +213,36 @@ export const Composer: React.FC = () => {
     };
   }, [performUndo, performRedo]);
 
-  const isStreaming = Boolean(sessionState?.isStreaming);
-  const isBusy = isStreaming || Boolean(liveBash?.running);
+  const isStreaming = Boolean(sessionState?.isStreaming || streamingAssistant);
+  const isBusy =
+    isStreaming ||
+    Boolean(liveBash?.running) ||
+    Object.keys(activeTools ?? {}).length > 0;
   const canSend =
     composerText.trim().length > 0 ||
     attachments.length > 0 ||
     composerFiles.length > 0;
+  const showBusyActionMenu = isBusy && canSend;
+  const isBusyMenuVisible = showBusyActionMenu && busyMenuOpen;
+
+  const openBusyMenu = () => {
+    if (!showBusyActionMenu) return;
+    clearBusyMenuTimer();
+    setBusyMenuOpen(true);
+  };
+
+  const closeBusyMenuNow = () => {
+    clearBusyMenuTimer();
+    setBusyMenuOpen(false);
+  };
+
+  const scheduleCloseBusyMenu = () => {
+    clearBusyMenuTimer();
+    busyMenuCloseTimerRef.current = setTimeout(() => {
+      busyMenuCloseTimerRef.current = null;
+      setBusyMenuOpen(false);
+    }, 140);
+  };
 
   const inlineMentions = useMemo(
     () => findFileMentionsInText(composerText, { skipCode: true }),
@@ -1081,59 +1119,169 @@ export const Composer: React.FC = () => {
             <Slot name="composer.toolbarRight" props={composerSlotProps} />
             <ModelThinkingControl />
 
-            {/* When busy AND user typed text, show subtle stop button alongside circular send (steer) */}
-            {isBusy && canSend && (
-              <button
-                type="button"
-                onClick={() => void abortActive()}
-                className="pi-circle-btn"
-                style={{
-                  background: "var(--bg-surface)",
-                  color: "var(--text-secondary)",
-                  borderColor: "var(--border-subtle)",
-                }}
-                title={t("composer.abort")}
-                aria-label={t("composer.abort")}
-              >
-                <Square size={11} fill="currentColor" strokeWidth={0} />
-              </button>
-            )}
+            {/* Single Primary Circular Action Button (32x32 — switches Stop -> Send when typing during a run, with hover menu) */}
+            <div
+              className="relative"
+              onMouseEnter={openBusyMenu}
+              onMouseLeave={scheduleCloseBusyMenu}
+            >
+              {isBusyMenuVisible && (
+                <div
+                  role="menu"
+                  data-testid="busy-send-menu"
+                  className="absolute bottom-full right-0 z-50 pb-2"
+                  onMouseEnter={openBusyMenu}
+                  onMouseLeave={scheduleCloseBusyMenu}
+                >
+                  <div
+                    className="min-w-[184px] rounded-xl overflow-hidden py-1"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      boxShadow: "var(--shadow-popover)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        closeBusyMenuNow();
+                        setHistoryIdx(-1);
+                        void submitInput(undefined, "default");
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-1.5 text-[12.5px] border-none bg-transparent cursor-pointer transition-colors"
+                      style={{ color: "var(--text-primary)" }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--bg-surface-hover)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                        <CornerDownRight
+                          size={13}
+                          style={{ color: "var(--text-secondary)" }}
+                          className="shrink-0"
+                        />
+                        <span>{t("composer.busyActionSteer")}</span>
+                      </span>
+                      <span
+                        className="text-[10.5px] font-mono shrink-0"
+                        style={{ color: "var(--text-tertiary)" }}
+                      >
+                        Enter
+                      </span>
+                    </button>
 
-            {/* Primary Circular Action Button (32x32 — exact same size as `+`) */}
-            {isBusy && !canSend ? (
-              <button
-                type="button"
-                onClick={() => void abortActive()}
-                className="pi-circle-btn"
-                style={{
-                  background: "var(--accent-solid)",
-                  color: "var(--accent-solid-fg)",
-                }}
-                title={t("composer.abort")}
-                aria-label={t("composer.abort")}
-              >
-                <Square size={11} fill="currentColor" strokeWidth={0} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!canSend}
-                onClick={() => {
-                  setHistoryIdx(-1);
-                  void submitInput(undefined, "default");
-                }}
-                className="pi-circle-btn"
-                style={{
-                  background: canSend ? "var(--accent-solid)" : "var(--bg-surface)",
-                  color: canSend ? "var(--accent-solid-fg)" : "var(--text-tertiary)",
-                  borderColor: canSend ? "transparent" : "var(--border-subtle)",
-                }}
-                title={isStreaming ? t("composer.steerTip") : t("composer.send")}
-                aria-label={t("composer.send")}
-              >
-                <UpChevronIcon />
-              </button>
-            )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        closeBusyMenuNow();
+                        setHistoryIdx(-1);
+                        void submitInput(undefined, "followUp");
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-1.5 text-[12.5px] border-none bg-transparent cursor-pointer transition-colors"
+                      style={{ color: "var(--text-primary)" }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "var(--bg-surface-hover)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                        <ListPlus
+                          size={13}
+                          style={{ color: "var(--text-secondary)" }}
+                          className="shrink-0"
+                        />
+                        <span>{t("composer.busyActionQueue")}</span>
+                      </span>
+                      <span
+                        className="text-[10.5px] font-mono shrink-0"
+                        style={{ color: "var(--text-tertiary)" }}
+                      >
+                        {isMacPlatform() ? "⌥Enter" : "Alt+Enter"}
+                      </span>
+                    </button>
+
+                    <div
+                      className="my-1 mx-2 h-px"
+                      style={{ background: "var(--border-subtle)" }}
+                    />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        closeBusyMenuNow();
+                        void abortActive();
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-1.5 text-[12.5px] border-none bg-transparent cursor-pointer transition-colors"
+                      style={{ color: "var(--status-err)" }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = "rgba(224, 108, 117, 0.1)";
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "transparent";
+                      }}
+                    >
+                      <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                        <Square
+                          size={10.5}
+                          fill="currentColor"
+                          strokeWidth={0}
+                          className="shrink-0"
+                        />
+                        <span>{t("composer.busyActionStop")}</span>
+                      </span>
+                      <span className="text-[10.5px] font-mono shrink-0 opacity-75">
+                        Esc
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {isBusy && !canSend ? (
+                <button
+                  type="button"
+                  onClick={() => void abortActive()}
+                  className="pi-circle-btn"
+                  style={{
+                    background: "var(--accent-solid)",
+                    color: "var(--accent-solid-fg)",
+                  }}
+                  title={t("composer.abort")}
+                  aria-label={t("composer.abort")}
+                >
+                  <Square size={11} fill="currentColor" strokeWidth={0} />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  aria-haspopup={showBusyActionMenu ? "menu" : undefined}
+                  aria-expanded={showBusyActionMenu ? isBusyMenuVisible : undefined}
+                  onClick={() => {
+                    closeBusyMenuNow();
+                    setHistoryIdx(-1);
+                    void submitInput(undefined, "default");
+                  }}
+                  className="pi-circle-btn"
+                  style={{
+                    background: canSend ? "var(--accent-solid)" : "var(--bg-surface)",
+                    color: canSend ? "var(--accent-solid-fg)" : "var(--text-tertiary)",
+                    borderColor: canSend ? "transparent" : "var(--border-subtle)",
+                  }}
+                  title={showBusyActionMenu ? undefined : t("composer.send")}
+                  aria-label={showBusyActionMenu ? t("composer.busyActionSteer") : t("composer.send")}
+                >
+                  <UpChevronIcon />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

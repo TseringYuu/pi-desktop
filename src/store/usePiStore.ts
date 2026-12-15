@@ -2729,7 +2729,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
       const rid = get().activeRuntimeId;
       try {
-        const isStreaming = Boolean(get().sessionState?.isStreaming);
+        const isStreaming = Boolean(
+          get().sessionState?.isStreaming ||
+            get().streamingAssistant ||
+            Object.keys(get().activeTools).length > 0
+        );
         if (mode === "followUp") {
           await get().sendRpc(
             {

@@ -620,4 +620,93 @@ describe("Core UI & Accessibility components", () => {
     fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("switches Composer stop button to send when typing during a running task and reveals Steer/Queue/Stop menu on hover", () => {
+    const submitMock = vi.fn().mockResolvedValue(undefined);
+    const abortMock = vi.fn().mockResolvedValue(undefined);
+    const origSubmit = usePiStore.getState().submitInput;
+    const origAbort = usePiStore.getState().abortActive;
+
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        cwd: "/work/demo",
+        composerText: "",
+        composerAttachments: [],
+        composerFiles: [],
+        composerHistory: emptyComposerHistory(),
+        sessionState: {
+          sessionId: "s-busy",
+          sessionFile: "/tmp/s-busy.jsonl",
+          model: undefined,
+          thinkingLevel: "off",
+          isStreaming: true,
+          isCompacting: false,
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          autoCompactionEnabled: true,
+          messageCount: 2,
+          pendingMessageCount: 0,
+        },
+        streamingAssistant: null,
+        activeTools: {},
+        liveBash: null,
+        messages: [],
+        promptHistory: [],
+        steeringQueue: [],
+        followUpQueue: [],
+        extensionWidgets: {},
+        dynamicCommands: [],
+        keybindings: {},
+        submitInput: submitMock,
+        abortActive: abortMock,
+      });
+
+      const { container } = render(<Composer />);
+
+      // 1. Busy + empty input -> shows single Stop button, no separate Send button
+      expect(screen.getByRole("button", { name: "暂停当前任务 (Esc)" })).toBeInTheDocument();
+      expect(screen.queryByTestId("busy-send-menu")).not.toBeInTheDocument();
+
+      // 2. Type content while task is running -> Stop button switches to single Send button (no duplicate Stop button)
+      act(() => {
+        usePiStore.getState().setComposerText("优先保留异常中断消息", { coalesce: false });
+      });
+      expect(screen.queryByRole("button", { name: "暂停当前任务 (Esc)" })).not.toBeInTheDocument();
+      const sendBtn = screen.getByRole("button", { name: "引导" });
+      expect(sendBtn).toBeInTheDocument();
+      expect(sendBtn).not.toBeDisabled();
+      expect(container.querySelectorAll(".pi-circle-btn")).toHaveLength(2); // `+` and single action button
+
+      // 3. Hovering reveals「引导、队列、暂停当前任务」menu
+      fireEvent.mouseEnter(sendBtn.parentElement!);
+      const menu = screen.getByTestId("busy-send-menu");
+      expect(menu).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /引导/ })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /队列/ })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: /暂停当前任务/ })).toBeInTheDocument();
+
+      // Click 引导 -> steer submit
+      fireEvent.click(screen.getByRole("menuitem", { name: /引导/ }));
+      expect(submitMock).toHaveBeenCalledWith(undefined, "default");
+      expect(screen.queryByTestId("busy-send-menu")).not.toBeInTheDocument();
+
+      // Hover again & click 队列 -> followUp submit
+      fireEvent.mouseEnter(sendBtn.parentElement!);
+      fireEvent.click(screen.getByRole("menuitem", { name: /队列/ }));
+      expect(submitMock).toHaveBeenCalledWith(undefined, "followUp");
+
+      // Hover again & click 暂停当前任务 -> abortActive
+      fireEvent.mouseEnter(sendBtn.parentElement!);
+      fireEvent.click(screen.getByRole("menuitem", { name: /暂停当前任务/ }));
+      expect(abortMock).toHaveBeenCalledTimes(1);
+    } finally {
+      usePiStore.setState({
+        composerText: "",
+        sessionState: null,
+        submitInput: origSubmit,
+        abortActive: origAbort,
+      });
+    }
+  });
 });
