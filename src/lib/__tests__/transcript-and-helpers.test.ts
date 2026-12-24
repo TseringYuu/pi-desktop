@@ -13,17 +13,11 @@ import {
   parseMarkdownFileHref,
 } from "../context-targets";
 import { COLLAPSE_DURATION_MS } from "../../components/ui/Collapsible";
-import { formatRelativeTime, formatTokens } from "../relative-time";
+import { basename, formatRelativeTime, formatTokens, shortenPath } from "../relative-time";
 import { isImeKeyEvent } from "../ime";
-import { groupSessionsByRecency } from "../session-groups";
+import { groupSessionsByWorkspace } from "../session-groups";
 import {
-  assignSessionGroup,
-  emptySessionOrg,
-  moveSessionToDropTarget,
-  toggleSessionArchived,
-  toggleSessionPinned,
-} from "../session-org";
-import {
+  applyStreamingToTranscript,
   buildDisplayMessagesFromEntries,
   buildTranscriptItems,
   formatToolCallSummary,
@@ -51,6 +45,7 @@ import {
 } from "../../components/ChatMinimap";
 import { filterVisibleWorkspaces } from "../../store/usePiStore";
 import { renderMarkdown } from "../markdown";
+import { rankAndFilterModels } from "../model-search";
 import { formatShortcut, getModKeySymbol, isMacPlatform } from "../platform";
 import {
   formatPiFileMention,
@@ -176,13 +171,11 @@ describe("UI helpers, i18n & session organization", () => {
     ).toBe("在 Finder 中显示 (⌘B)");
   });
 
-  it("groups sessions by recency and collapses older buckets by default", () => {
-    const DAY = 24 * 60 * 60 * 1000;
-    const now = new Date(2026, 11, 3, 15, 0, 0).getTime();
-    const make = (id: string, updatedAt: number): SessionSummary => ({
+  it("groups sessions automatically by workspace and sorts groups & items by updatedAt descending", () => {
+    const make = (id: string, cwd: string, updatedAt: number): SessionSummary => ({
       id,
       path: `/tmp/${id}.jsonl`,
-      cwd: "/tmp/proj",
+      cwd,
       name: id,
       firstMessage: id,
       messageCount: 2,
@@ -192,63 +185,39 @@ describe("UI helpers, i18n & session organization", () => {
       lastModel: null,
     });
 
-    const groups = groupSessionsByRecency(
+    const groups = groupSessionsByWorkspace(
       [
-        make("s-today", now - 60_000),
-        make("s-yesterday", now - DAY),
-        make("s-week", now - 4 * DAY),
-        make("s-month", now - 15 * DAY),
-        make("s-old", now - 60 * DAY),
+        make("old-a", "/Users/alice/workspace", 1000),
+        make("new-b", "/Users/alice/projects/pi_desktop/", 5000),
+        make("new-a", "/Users/alice/workspace/", 4000),
+        make("mid-b", "/Users/alice/projects/pi_desktop", 3000),
+        make("dup-c", "/Users/alice/pi_desktop", 2000),
+        make("no-cwd", "", 500),
       ],
-      now
+      "未关联工作区"
     );
 
-    expect(groups.map((g) => [g.key, g.defaultCollapsed])).toEqual([
-      ["today", false],
-      ["yesterday", false],
-      ["last7Days", false],
-      ["last30Days", true],
-      ["earlier", true],
+    // Groups sorted strictly by latest updatedAt descending
+    expect(groups.map((g) => g.cwd)).toEqual([
+      "/Users/alice/projects/pi_desktop",
+      "/Users/alice/workspace",
+      "/Users/alice/pi_desktop",
+      "",
     ]);
 
-    const onlyOld = groupSessionsByRecency(
-      [make("old-1", now - 20 * DAY), make("old-2", now - 90 * DAY)],
-      now
-    );
-    expect(onlyOld.map((g) => [g.key, g.defaultCollapsed])).toEqual([
-      ["last30Days", false],
-      ["earlier", true],
+    // Duplicate basenames disambiguated automatically with shortest distinguishing parent suffix
+    expect(groups.map((g) => g.label)).toEqual([
+      "projects/pi_desktop",
+      "workspace",
+      "alice/pi_desktop",
+      "未关联工作区",
     ]);
-  });
 
-  it("manages session pin, archive, and custom group transitions cleanly", () => {
-    let org = emptySessionOrg();
-    org = toggleSessionPinned(org, "s1");
-    expect(org.pinned).toEqual(["s1"]);
-
-    org = toggleSessionArchived(org, "s1");
-    expect(org.archived).toEqual(["s1"]);
-    expect(org.pinned).toEqual([]);
-
-    org = assignSessionGroup(org, "s1", "Backend");
-    expect(org.groups).toEqual(["Backend"]);
-    expect(org.sessionGroup["s1"]).toBe("Backend");
-    expect(org.archived).toEqual([]);
-
-    org = moveSessionToDropTarget(org, "s1", { kind: "pinned" });
-    expect(org.pinned).toEqual(["s1"]);
-    org = moveSessionToDropTarget(org, "s1", {
-      kind: "custom",
-      groupName: "Frontend",
-    });
-    expect(org.pinned).toEqual([]);
-    expect(org.sessionGroup["s1"]).toBe("Frontend");
-    expect(org.groups).toEqual(["Backend", "Frontend"]);
-
-    org = moveSessionToDropTarget(org, "s1", { kind: "recency" });
-    expect(org.sessionGroup["s1"]).toBeUndefined();
-    expect(org.pinned).toEqual([]);
-    expect(org.archived).toEqual([]);
+    // Sessions inside each workspace sorted by updatedAt descending
+    expect(groups[0].sessions.map((s) => s.id)).toEqual(["new-b", "mid-b"]);
+    expect(groups[1].sessions.map((s) => s.id)).toEqual(["new-a", "old-a"]);
+    expect(groups[2].sessions.map((s) => s.id)).toEqual(["dup-c"]);
+    expect(groups[3].sessions.map((s) => s.id)).toEqual(["no-cwd"]);
   });
 
   it("blocks Enter submission during active IME composition and WebKit grace window", () => {
@@ -1000,23 +969,35 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     expect(isSupportedImagePath("/tmp/icon.svg")).toBe(false);
     expect(isSupportedImagePath("/tmp/.png")).toBe(false);
 
-    // Workspace-relative file & directory formatting
+    // Pi 1.11.0 (#12758): workspace-relative plain paths without synthetic `@` prefix
     expect(
       formatPiFileMention("/work/repo/src/App.tsx", { cwd: "/work/repo" })
-    ).toBe("@src/App.tsx");
+    ).toBe("src/App.tsx");
     expect(
       formatPiFileMention("/work/repo/docs", { cwd: "/work/repo", isDir: true })
-    ).toBe("@docs/");
+    ).toBe("./docs/");
+    expect(
+      formatPiFileMention("/work/repo/src/components", {
+        cwd: "/work/repo",
+        isDir: true,
+      })
+    ).toBe("src/components/");
+    expect(
+      formatPiFileMention("/work/repo/@types/global.d.ts", { cwd: "/work/repo" })
+    ).toBe("@types/global.d.ts");
 
-    // External paths & paths with whitespace / CJK punctuation are quoted like Pi CLI
+    // External paths & paths with ASCII/Unicode spaces or CJK punctuation are quoted
     expect(
       formatPiFileMention("/tmp/My Reports/design spec.pdf", {
         cwd: "/work/repo",
       })
-    ).toBe('@"/tmp/My Reports/design spec.pdf"');
+    ).toBe('"/tmp/My Reports/design spec.pdf"');
     expect(
       formatPiFileMention("/work/repo/docs/设计 文档.md", { cwd: "/work/repo" })
-    ).toBe('@"docs/设计 文档.md"');
+    ).toBe('"docs/设计 文档.md"');
+    expect(
+      formatPiFileMention("/work/repo/docs/会議\u3000メモ.md", { cwd: "/work/repo" })
+    ).toBe('"docs/会議\u3000メモ.md"');
 
     // Clean insertion into empty, trailing, and mid-cursor composer text
     expect(insertMentionsIntoComposerText("", ["@src/App.tsx"])).toEqual({
@@ -1097,7 +1078,7 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     expect(fwd?.text).toBe("See next");
     expect(fwd?.removed.path).toBe("README.md");
 
-    // Leading standalone file mention line splits out for user-message block header
+    // Leading standalone file mention line splits out for user-message block header (both legacy `@` & Pi 1.11.0 plain paths)
     const split = splitLeadingFileMentions(
       '@src/App.tsx @"docs/my notes.md"\n\nSummarize these'
     );
@@ -1107,19 +1088,50 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     ]);
     expect(split.bodyText).toBe("Summarize these");
 
+    const plainSplit = splitLeadingFileMentions(
+      'src/App.tsx "docs/my notes.md" ./docs/\n\nSummarize plain paths'
+    );
+    expect(plainSplit.leadingFiles.map((f) => [f.path, f.name, f.isDir])).toEqual([
+      ["src/App.tsx", "App.tsx", false],
+      ["docs/my notes.md", "my notes.md", false],
+      ["./docs/", "docs", true],
+    ]);
+    expect(plainSplit.bodyText).toBe("Summarize plain paths");
+
+    // Plain prose prompts containing slashes must NEVER be misclassified as folders or files
+    for (const prose of [
+      "刷/",
+      "/cdn",
+      "刷新/cdn",
+      "2026/12/22",
+      "红/绿/蓝",
+      '"刷/"',
+      "Hello world\n\nBody",
+    ]) {
+      expect(splitLeadingFileMentions(prose)).toEqual({
+        leadingFiles: [],
+        bodyText: prose,
+      });
+      expect(findFileMentionsInText(prose, { skipCode: true })).toEqual([]);
+      const proseHtml = renderMarkdown(prose, { breaks: true, fileChips: true });
+      expect(proseHtml).not.toContain("pi-inline-file-block");
+    }
+
     // Mid-sentence mentions remain in bodyText for inline chip rendering
     const inlineOnly = splitLeadingFileMentions("Compare @a.ts and @b.ts");
     expect(inlineOnly.leadingFiles).toEqual([]);
     expect(inlineOnly.bodyText).toBe("Compare @a.ts and @b.ts");
 
-    // Markdown fileChips renders inline `@file` blocks without touching code blocks or emails
+    // Markdown fileChips renders both legacy `@file` and Pi 1.11.0 plain-path blocks without touching code/URLs/links
     const html = renderMarkdown(
-      'Check @src/App.tsx, @"docs/spec v2.md", `@code.ts`, user@example.com, @types/react\n\n```\n@fenced.ts\n```',
+      'Check @src/App.tsx, src/main.ts, @"docs/spec v2.md", [guide](docs/guide.md), `@code.ts`, user@example.com, @types/react\n\n```\n@fenced.ts\n```',
       { breaks: true, fileChips: true }
     );
     expect(html).toContain('class="pi-inline-file-block"');
     expect(html).toContain('data-file-link="src/App.tsx"');
+    expect(html).toContain('data-file-link="src/main.ts"');
     expect(html).toContain('data-file-link="docs/spec v2.md"');
+    expect(html).toContain('data-file-link="docs/guide.md">guide</a>');
     expect(html).not.toContain('data-file-link="code.ts"');
     expect(html).not.toContain('data-file-link="fenced.ts"');
     expect(html).not.toContain('data-file-link="example.com"');
@@ -1429,5 +1441,153 @@ describe("Virtualizer, Minimap, Markdown & Context Targets", () => {
     const html5 = renderMarkdown("[示例文档](https://docs.example.com)");
     expect(html5).toContain('href="https://docs.example.com"');
     expect(html5).toContain(">示例文档</a>");
+  });
+
+  it("applyStreamingToTranscript matches buildTranscriptItems while preserving historical item references", () => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "Turn 1", timestamp: 100 },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Deep thought 1" },
+          { type: "text", text: "Answer 1" },
+        ],
+        stopReason: "stop",
+        timestamp: 101,
+      },
+      { role: "user", content: "Turn 2", timestamp: 200 },
+      {
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "**Reading config**" },
+          { type: "toolCall", id: "tc1", name: "read", arguments: { path: "a.ts" } },
+        ],
+        stopReason: "toolUse",
+        timestamp: 201,
+      },
+      {
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "read",
+        content: [{ type: "text", text: "file body" }],
+        isError: false,
+        timestamp: 202,
+      },
+    ];
+
+    const settled = buildTranscriptItems(history, null, false);
+    const stream1: AssistantMessage = {
+      role: "assistant",
+      content: [{ type: "thinking", thinking: "Streaming step 1" }],
+      stopReason: "pending",
+      timestamp: 203,
+    };
+    const stream2: AssistantMessage = {
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Streaming step 1 + step 2" },
+        { type: "text", text: "Partial reply" },
+      ],
+      stopReason: "pending",
+      timestamp: 203,
+    };
+
+    const inc1 = applyStreamingToTranscript(settled, history.length, stream1, true);
+    const inc2 = applyStreamingToTranscript(settled, history.length, stream2, true);
+    const full1 = buildTranscriptItems(history, stream1, true);
+    const full2 = buildTranscriptItems(history, stream2, true);
+
+    expect(inc1).toEqual(full1);
+    expect(inc2).toEqual(full2);
+
+    // Every earlier historical item keeps identical object identity across streaming tokens
+    expect(inc1[0]).toBe(settled[0]);
+    expect(inc1[1]).toBe(settled[1]);
+    expect(inc1[2]).toBe(settled[2]);
+    expect(inc2[0]).toBe(settled[0]);
+    expect(inc2[1]).toBe(settled[1]);
+    expect(inc2[2]).toBe(settled[2]);
+  });
+
+  it("supports Pi 1.11.0 markdown.showLinkUrls and renders unopenable links as plain text", () => {
+    const md =
+      "[Pi Docs](https://pi.dev/docs) · [https://pi.dev](https://pi.dev) · [Spec](docs/spec.md) · [Unsafe](javascript:alert(1))";
+
+    const hidden = renderMarkdown(md, { showLinkUrls: false });
+    expect(hidden).not.toContain("pi-markdown-link-url");
+    expect(hidden).toContain('data-external-link="https://pi.dev/docs">Pi Docs</a>');
+    expect(hidden).toContain('data-file-link="docs/spec.md">Spec</a>');
+    expect(hidden).not.toContain("javascript:");
+    expect(hidden).toContain("Unsafe");
+    expect(hidden).not.toContain(">Unsafe</a>");
+
+    const shown = renderMarkdown(md, { showLinkUrls: true });
+    expect(shown).toContain(
+      'data-external-link="https://pi.dev/docs">Pi Docs</a><span class="pi-markdown-link-url"> (https://pi.dev/docs)</span>'
+    );
+    // Do not duplicate target when link label already equals URL
+    expect(shown).not.toContain(
+      '>https://pi.dev</a><span class="pi-markdown-link-url">'
+    );
+    expect(shown).toContain(
+      'data-file-link="docs/spec.md">Spec</a><span class="pi-markdown-link-url"> (docs/spec.md)</span>'
+    );
+  });
+
+  it("ranks Pi 1.11.0 fuzzy model word+version queries accurately (opus55 / opus56 / 56opus / helium)", () => {
+    const catalog = [
+      { id: "claude-sonnet-5-5", provider: "anthropic", name: "Claude Sonnet 5.5" },
+      { id: "claude-opus-5-5", provider: "anthropic", name: "Claude Opus 5.5" },
+      { id: "claude-sonnet-5-6", provider: "anthropic", name: "Claude Sonnet 5.6" },
+      { id: "claude-opus-5-6", provider: "anthropic", name: "Claude Opus 5.6" },
+      { id: "gemini-helium", provider: "google-ai-ultra", name: "Gemini Helium" },
+    ];
+
+    expect(rankAndFilterModels(catalog, "opus55")[0]?.id).toBe("claude-opus-5-5");
+    expect(rankAndFilterModels(catalog, "opus56")[0]?.id).toBe("claude-opus-5-6");
+    expect(rankAndFilterModels(catalog, "56opus")[0]?.id).toBe("claude-opus-5-6");
+    expect(rankAndFilterModels(catalog, "sonnet56")[0]?.id).toBe("claude-sonnet-5-6");
+    expect(rankAndFilterModels(catalog, "helium")[0]?.id).toBe("gemini-helium");
+  });
+
+  it("handles Windows paths cleanly in basename, shortenPath, and context-targets helpers", () => {
+    expect(basename("C:\\pi-win-e2e\\ws-alpha")).toBe("ws-alpha");
+    expect(basename("C:\\pi-win-e2e\\ws-alpha\\")).toBe("ws-alpha");
+    expect(basename("C:/Users/potto/projects/demo/")).toBe("demo");
+    expect(basename("C:\\")).toBe("C:\\");
+    expect(basename("/Users/alice/workspace/")).toBe("workspace");
+    expect(shortenPath("C:\\Users\\potto\\projects\\demo")).toBe("~\\projects\\demo");
+    expect(shortenPath("C:/Users/potto/projects/demo")).toBe("~/projects/demo");
+
+    expect(decodeFileUriPath("file:///C:/Users/potto/app.ts#L10-L20")).toEqual({
+      path: "C:/Users/potto/app.ts",
+      lineSpec: "L10-L20",
+    });
+    expect(parseMarkdownFileHref("C:\\Users\\potto\\docs\\spec.md#L5")).toEqual({
+      path: "C:\\Users\\potto\\docs\\spec.md",
+      lineSpec: "L5",
+    });
+    expect(parseMarkdownFileHref("javascript:alert(1)")).toBeNull();
+    expect(parseFileTarget("C:\\Program Files\\pi desktop\\app.exe")).toEqual({
+      path: "C:\\Program Files\\pi desktop\\app.exe",
+      lineSpec: undefined,
+      displayName: "app.exe",
+    });
+    expect(parseFileTarget("src\\components\\App.tsx:42")).toEqual({
+      path: "src\\components\\App.tsx",
+      lineSpec: "42",
+      displayName: "App.tsx",
+    });
+    expect(parseFileTarget("~\\.pi\\agent\\settings.json")).toEqual({
+      path: "~\\.pi\\agent\\settings.json",
+      lineSpec: undefined,
+      displayName: "settings.json",
+    });
+    expect(
+      formatRelativeToWorkspace(
+        "c:\\pi-win-e2e\\ws-alpha\\src\\app.ts",
+        "C:\\pi-win-e2e\\ws-alpha\\"
+      )
+    ).toBe("src/app.ts");
   });
 });

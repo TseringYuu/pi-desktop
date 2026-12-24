@@ -16,10 +16,18 @@ export const SessionSummaryCard: React.FC<{
   left: number;
   top: number;
   isRunning: boolean;
-  isPinned: boolean;
-  groupName: string | null;
+  isPinned?: boolean;
+  groupName?: string | null;
   nowTick: number;
-}> = ({ session, left, top, isRunning, isPinned, groupName, nowTick }) => {
+}> = ({
+  session,
+  left,
+  top,
+  isRunning,
+  isPinned = false,
+  groupName = null,
+  nowTick,
+}) => {
   const { t, locale } = useI18n();
   const title =
     session.name || session.firstMessage || t("sidebar.untitledSession");

@@ -47,6 +47,26 @@ pub fn get_sessions_root() -> PathBuf {
     get_agent_dir().join("sessions")
 }
 
+/// Normalize a workspace path for cross-platform `cwd_filter` comparison
+/// (handles `/` vs `\`, trailing separators, and Windows drive-letter casing).
+fn normalize_cwd_for_compare(cwd: &str) -> String {
+    let mut s = cwd.trim().replace('\\', "/");
+    while s.len() > 1 && s.ends_with('/') {
+        let bytes = s.as_bytes();
+        if bytes.len() == 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            break;
+        }
+        s.pop();
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let lower_drive = (bytes[0] as char).to_ascii_lowercase();
+        format!("{}{}", lower_drive, &s[1..])
+    } else {
+        s
+    }
+}
+
 /// Encode working directory path identically to Pi CLI:
 /// Strip leading path separator, replace `/`, `\`, and `:` with `-`, wrapped in `--<encoded>--`.
 pub fn encode_cwd_dirname(cwd: &str) -> String {
@@ -81,6 +101,37 @@ fn extract_text_from_content(content: &Value) -> String {
     }
 }
 
+fn parse_rfc3339_ms(ts: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .ok()
+        .map(|dt| dt.timestamp_millis())
+}
+
+/// Match Pi CLI `getMessageActivityTime`: only user/assistant messages with content
+/// advance a session's last-activity timestamp (ignoring `model_change`,
+/// `thinking_level_change`, `session_info` renames, labels, and filesystem `mtime`).
+fn extract_message_activity_ms(entry: &Value, msg: &Value) -> Option<i64> {
+    let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+    if role != "user" && role != "assistant" {
+        return None;
+    }
+    msg.get("content")?;
+    if let Some(ts_val) = msg.get("timestamp") {
+        if let Some(ts) = ts_val
+            .as_i64()
+            .or_else(|| ts_val.as_f64().map(|f| f as i64))
+        {
+            if ts > 0 {
+                return Some(ts);
+            }
+        }
+    }
+    entry
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .and_then(parse_rfc3339_ms)
+}
+
 pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     let file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -95,6 +146,7 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     let mut id = String::new();
     let mut cwd = String::new();
     let mut created_at = String::new();
+    let mut header_ts_ms: Option<i64> = None;
     let mut parent_session: Option<String> = None;
     let mut name: Option<String> = None;
     let mut first_message = String::new();
@@ -102,7 +154,7 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     let mut message_count = 0usize;
     let mut tool_call_count = 0usize;
     let mut last_model: Option<String> = None;
-    let mut latest_ts_ms: i64 = modified_ms;
+    let mut last_activity_ms: i64 = 0;
 
     for line_res in reader.lines() {
         let line = match line_res {
@@ -118,14 +170,6 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
         };
 
         let entry_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if let Some(ts) = obj.get("timestamp").and_then(|v| v.as_str()) {
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
-                let ms = dt.timestamp_millis();
-                if ms > latest_ts_ms {
-                    latest_ts_ms = ms;
-                }
-            }
-        }
 
         match entry_type {
             "session" => {
@@ -144,6 +188,7 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                header_ts_ms = parse_rfc3339_ms(&created_at);
                 parent_session = obj
                     .get("parentSession")
                     .and_then(|v| v.as_str())
@@ -169,6 +214,11 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
             }
             "message" => {
                 if let Some(msg) = obj.get("message") {
+                    if let Some(activity_ms) = extract_message_activity_ms(&obj, msg) {
+                        if activity_ms > last_activity_ms {
+                            last_activity_ms = activity_ms;
+                        }
+                    }
                     let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
                     if role == "user" || role == "assistant" {
                         message_count += 1;
@@ -225,6 +275,14 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
         return None;
     }
 
+    let updated_at = if last_activity_ms > 0 {
+        last_activity_ms
+    } else if let Some(hts) = header_ts_ms {
+        hts
+    } else {
+        modified_ms
+    };
+
     Some(SessionSummary {
         id,
         path: path.to_string_lossy().to_string(),
@@ -235,7 +293,7 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
         message_count,
         tool_call_count,
         created_at,
-        updated_at: latest_ts_ms,
+        updated_at,
         parent_session,
         last_model,
     })
@@ -280,7 +338,9 @@ pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
                     }
                     if let Some(summary) = parse_session_file(&p) {
                         if let Some(filter) = cwd_filter {
-                            if summary.cwd != filter {
+                            if normalize_cwd_for_compare(&summary.cwd)
+                                != normalize_cwd_for_compare(filter)
+                            {
                                 continue;
                             }
                         }
@@ -417,6 +477,10 @@ mod tests {
             encode_cwd_dirname(r"C:\Users\alice\repo"),
             "--C--Users-alice-repo--"
         );
+        assert_eq!(
+            normalize_cwd_for_compare(r"C:\Users\alice\repo\"),
+            normalize_cwd_for_compare("c:/Users/alice/repo")
+        );
     }
 
     #[test]
@@ -460,5 +524,45 @@ mod tests {
         fs::write(&tmp, "{\"type\":\"message\",\"id\":\"m1\"}\n").unwrap();
         assert!(parse_session_file(&tmp).is_none());
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn updated_at_tracks_last_message_activity_and_ignores_metadata_entries_and_mtime() {
+        let tmp =
+            std::env::temp_dir().join(format!("pi_sess_activity_{}.jsonl", std::process::id()));
+        let msg_ts_ms: i64 = 1_767_225_720_000; // 2026-01-01T00:02:00.000Z
+        let sample = [
+            r#"{"type":"session","id":"sess-ts","cwd":"/tmp/demo","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+            r#"{"type":"message","id":"m1","timestamp":"2026-01-01T00:01:00.000Z","message":{"role":"user","content":"Hi","timestamp":1767225660000}}"#,
+            r#"{"type":"message","id":"m2","timestamp":"2026-01-01T00:02:05.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Hello"}],"timestamp":1767225720000}}"#,
+            r#"{"type":"model_change","id":"mc1","parentId":"m2","timestamp":"2026-12-17T02:18:04.797Z","provider":"deepseek","modelId":"deepseek-flash"}"#,
+            r#"{"type":"thinking_level_change","id":"tc1","parentId":"mc1","timestamp":"2026-12-17T02:18:04.798Z","thinkingLevel":"max"}"#,
+            r#"{"type":"session_info","id":"si1","parentId":"tc1","timestamp":"2026-12-17T02:19:00.000Z","name":"Util + cdn"}"#,
+        ]
+        .join("\n");
+        fs::write(&tmp, sample).unwrap();
+
+        let summary = parse_session_file(&tmp).unwrap();
+        // Must reflect m2's message.timestamp, NOT the newer model_change / thinking_level_change / session_info / file mtime
+        assert_eq!(summary.updated_at, msg_ts_ms);
+
+        // Renaming on disk must not bump updated_at either
+        rename_session_file(&tmp.to_string_lossy(), "Renamed Later").unwrap();
+        let renamed = parse_session_file(&tmp).unwrap();
+        assert_eq!(renamed.updated_at, msg_ts_ms);
+
+        // Session with no messages falls back to header timestamp, not current file mtime
+        let empty_tmp =
+            std::env::temp_dir().join(format!("pi_sess_empty_{}.jsonl", std::process::id()));
+        fs::write(
+            &empty_tmp,
+            r#"{"type":"session","id":"sess-empty","cwd":"/tmp/demo","timestamp":"2026-01-01T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        let empty_summary = parse_session_file(&empty_tmp).unwrap();
+        assert_eq!(empty_summary.updated_at, 1_767_225_600_000);
+
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(&empty_tmp);
     }
 }

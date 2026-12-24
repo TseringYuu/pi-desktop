@@ -12,7 +12,7 @@
 
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![支持 Pi CLI](https://img.shields.io/badge/%E6%94%AF%E6%8C%81%20Pi%20CLI-v1.10.0-3b82f6.svg)](https://pi.dev)
+[![支持 Pi CLI](https://img.shields.io/badge/%E6%94%AF%E6%8C%81%20Pi%20CLI-v1.11.0-3b82f6.svg)](https://pi.dev)
 [![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#下载与安装)
 
 [English](README.md) · **简体中文**

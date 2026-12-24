@@ -9,8 +9,13 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub const PI_COMPAT_VERSION: &str = "1.10.0";
+pub const PI_COMPAT_VERSION: &str = "1.11.0";
+const PI_PACKAGE_NAME: &str = "@earendil-works/pi-coding-agent";
 const PI_LATEST_VERSION_URL: &str = "https://pi.dev/api/latest-version";
+const PI_NPM_FALLBACK_URLS: &[&str] = &[
+    "https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest",
+    "https://registry.npmmirror.com/@earendil-works/pi-coding-agent/latest",
+];
 const DESKTOP_LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/TseringYuu/pi-desktop/releases/latest";
 const DESKTOP_RELEASES_PAGE_URL: &str = "https://github.com/TseringYuu/pi-desktop/releases";
@@ -123,7 +128,7 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     if raw == "~" {
         return dirs::home_dir().unwrap_or_else(|| PathBuf::from(raw));
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         if let Some(home) = dirs::home_dir() {
             return home.join(rest);
         }
@@ -488,27 +493,47 @@ pub fn resolve_pi_package_dir(pi_bin: &Path) -> Option<PathBuf> {
     resolve_managed_package_dir(&get_agent_dir()).map(strip_windows_verbatim_prefix)
 }
 
-/// Resolve the underlying JS entrypoint (`pi-launcher.js` or package `bin.pi`) behind a Pi shim
-/// so Windows can invoke `node.exe <script.js>` directly without `cmd.exe` wrapper issues.
+/// Resolve the underlying JS entrypoint (`package.json` `bin.pi`, falling back to `pi-launcher.js`)
+/// behind a Pi shim so Windows invokes `node.exe <cli.js>` directly without `cmd.exe` or
+/// `pi-launcher.js`'s nested `spawnSync` child process (preventing extra memory overhead and
+/// ensuring clean stdin EOF / process termination on Windows).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn resolve_pi_js_entrypoint(pi_bin: &Path) -> Option<PathBuf> {
+    if let Some(pkg_dir) = resolve_pi_package_dir(pi_bin) {
+        if let Ok(raw) = std::fs::read_to_string(pkg_dir.join("package.json")) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let rel_bin = match json.get("bin") {
+                    Some(serde_json::Value::String(s)) => Some(s.as_str()),
+                    Some(serde_json::Value::Object(map)) => map.get("pi").and_then(|v| v.as_str()),
+                    _ => None,
+                };
+                if let Some(rel) = rel_bin {
+                    let candidate = pkg_dir.join(rel);
+                    if candidate.is_file() {
+                        return Some(strip_windows_verbatim_prefix(candidate));
+                    }
+                }
+            }
+        }
+    }
     if let Some(parent) = pi_bin.parent() {
         let launcher = parent.join("pi-launcher.js");
         if launcher.is_file() {
             return Some(launcher);
         }
     }
-    let pkg_dir = resolve_pi_package_dir(pi_bin)?;
-    let raw = std::fs::read_to_string(pkg_dir.join("package.json")).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let rel_bin = match json.get("bin") {
-        Some(serde_json::Value::String(s)) => Some(s.as_str()),
-        Some(serde_json::Value::Object(map)) => map.get("pi").and_then(|v| v.as_str()),
-        _ => None,
-    }?;
-    let candidate = pkg_dir.join(rel_bin);
-    if candidate.is_file() {
-        Some(candidate)
+    None
+}
+
+/// If `pi_bin` lives inside a Pi official managed install (`<agent-dir>/bin/pi*` with sibling
+/// `<agent-dir>/install/current-version`), return `<agent-dir>/install` so direct `node.exe <cli.js>`
+/// invocations preserve `PI_MANAGED_INSTALL_ROOT` identically to `pi-launcher.js`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn resolve_managed_install_root(pi_bin: &Path) -> Option<PathBuf> {
+    let agent_root = pi_bin.parent().and_then(Path::parent)?;
+    let install_root = agent_root.join("install");
+    if install_root.join("current-version").is_file() {
+        Some(strip_windows_verbatim_prefix(install_root))
     } else {
         None
     }
@@ -531,6 +556,9 @@ pub fn build_pi_std_command(binary_path: &Path) -> Command {
             ) {
                 let mut cmd = Command::new(node_bin);
                 cmd.arg(js_entry);
+                if let Some(install_root) = resolve_managed_install_root(binary_path) {
+                    cmd.env("PI_MANAGED_INSTALL_ROOT", install_root);
+                }
                 configure_std_command(&mut cmd);
                 return cmd;
             }
@@ -558,6 +586,9 @@ pub fn build_pi_tokio_command(binary_path: &Path) -> tokio::process::Command {
             ) {
                 let mut cmd = tokio::process::Command::new(node_bin);
                 cmd.arg(js_entry);
+                if let Some(install_root) = resolve_managed_install_root(binary_path) {
+                    cmd.env("PI_MANAGED_INSTALL_ROOT", install_root);
+                }
                 configure_tokio_command(&mut cmd);
                 return cmd;
             }
@@ -736,6 +767,58 @@ pub fn strip_ansi(input: &str) -> String {
     out
 }
 
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as StdError;
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(src) = current {
+        let msg = src.to_string();
+        if !msg.is_empty() && parts.last().map(String::as_str) != Some(msg.as_str()) {
+            parts.push(msg);
+        }
+        current = src.source();
+    }
+    parts.join(": ")
+}
+
+async fn send_get_with_retry(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut attempt = 0u8;
+    loop {
+        let mut req = client.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        match req.send().await {
+            Ok(resp) => return Ok(resp),
+            Err(err) if attempt == 0 => {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let _ = err;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn parse_npm_registry_latest_version(body: &serde_json::Value) -> Option<String> {
+    if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
+        if name.trim() != PI_PACKAGE_NAME {
+            return None;
+        }
+    }
+    let version = body
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    parse_semver(version)?;
+    Some(version.to_string())
+}
+
 pub async fn check_pi_update() -> Result<PiUpdateStatus, String> {
     let install = tokio::task::spawn_blocking(detect_pi_installation)
         .await
@@ -762,7 +845,7 @@ pub async fn check_pi_update() -> Result<PiUpdateStatus, String> {
     }
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(6))
         .build()
         .map_err(|e| format!("Failed creating HTTP client: {}", e))?;
 
@@ -772,14 +855,17 @@ pub async fn check_pi_update() -> Result<PiUpdateStatus, String> {
         current.as_deref().unwrap_or("unknown")
     );
 
-    let (latest_version, release_note, check_error) = match client
-        .get(PI_LATEST_VERSION_URL)
-        .header("Accept", "application/json")
-        .header("Cache-Control", "no-cache")
-        .header("Pragma", "no-cache")
-        .header("User-Agent", ua)
-        .send()
-        .await
+    let (mut latest_version, release_note, mut check_error) = match send_get_with_retry(
+        &client,
+        PI_LATEST_VERSION_URL,
+        &[
+            ("Accept", "application/json"),
+            ("Cache-Control", "no-cache"),
+            ("Pragma", "no-cache"),
+            ("User-Agent", ua.as_str()),
+        ],
+    )
+    .await
     {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(data) => {
@@ -804,8 +890,39 @@ pub async fn check_pi_update() -> Result<PiUpdateStatus, String> {
             None,
             Some(format!("Version check HTTP {}", resp.status().as_u16())),
         ),
-        Err(e) => (None, None, Some(format!("Version check failed: {}", e))),
+        Err(e) => (
+            None,
+            None,
+            Some(format!(
+                "Version check failed: {}",
+                format_reqwest_error(&e)
+            )),
+        ),
     };
+
+    // Fallback to official npm registry & public npmmirror when pi.dev (Cloudflare) is unreachable
+    if latest_version.is_none() {
+        for fallback_url in PI_NPM_FALLBACK_URLS {
+            if let Ok(resp) = client
+                .get(*fallback_url)
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .header("User-Agent", ua.as_str())
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(data) = resp.json::<serde_json::Value>().await {
+                        if let Some(ver) = parse_npm_registry_latest_version(&data) {
+                            latest_version = Some(ver);
+                            check_error = None;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let has_update = match (current.as_deref(), latest_version.as_deref()) {
         (Some(cur), Some(latest)) => compare_semver(latest, cur) == Some(Ordering::Greater),
@@ -891,12 +1008,15 @@ pub async fn check_desktop_update() -> DesktopUpdateStatus {
     };
 
     let ua = format!("pi-desktop/{}", current);
-    match client
-        .get(DESKTOP_LATEST_RELEASE_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", ua)
-        .send()
-        .await
+    match send_get_with_retry(
+        &client,
+        DESKTOP_LATEST_RELEASE_URL,
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", ua.as_str()),
+        ],
+    )
+    .await
     {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(body) => parse_github_release_status(&current, &body),
@@ -931,7 +1051,7 @@ pub async fn check_desktop_update() -> DesktopUpdateStatus {
             has_update: false,
             release_url: DESKTOP_RELEASES_PAGE_URL.to_string(),
             release_notes: None,
-            check_error: Some(format!("Update check failed: {}", e)),
+            check_error: Some(format!("Update check failed: {}", format_reqwest_error(&e))),
         },
     }
 }
@@ -1669,6 +1789,10 @@ mod tests {
         let p = expand_tilde("~/test-dir");
         assert!(!p.to_string_lossy().starts_with("~/"));
         assert!(p.to_string_lossy().ends_with("test-dir"));
+
+        let win_p = expand_tilde(r"~\test-dir");
+        assert!(!win_p.to_string_lossy().starts_with("~\\"));
+        assert!(win_p.to_string_lossy().ends_with("test-dir"));
     }
 
     #[test]
@@ -1770,7 +1894,22 @@ mod tests {
         std::fs::write(&managed_cmd, "@echo off").unwrap();
         std::fs::write(&managed_launcher, "// launcher").unwrap();
 
-        assert_eq!(resolve_pi_package_dir(&managed_cmd), Some(managed_pkg));
+        assert_eq!(
+            resolve_pi_package_dir(&managed_cmd),
+            Some(managed_pkg.clone())
+        );
+        // Direct package CLI entrypoint is preferred over pi-launcher.js to avoid nested spawnSync node processes
+        assert_eq!(
+            resolve_pi_js_entrypoint(&managed_cmd),
+            Some(managed_pkg.join("dist").join("cli.js"))
+        );
+        assert_eq!(
+            resolve_managed_install_root(&managed_cmd),
+            Some(base.join("managed").join("install"))
+        );
+
+        // Falls back to pi-launcher.js when direct cli.js is missing
+        std::fs::remove_file(managed_pkg.join("dist").join("cli.js")).unwrap();
         assert_eq!(
             resolve_pi_js_entrypoint(&managed_cmd),
             Some(managed_launcher)
@@ -1805,5 +1944,29 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parses_npm_registry_fallback_metadata_strictly() {
+        let ok_body = serde_json::json!({
+            "name": "@earendil-works/pi-coding-agent",
+            "version": "1.10.0"
+        });
+        assert_eq!(
+            parse_npm_registry_latest_version(&ok_body).as_deref(),
+            Some("1.10.0")
+        );
+
+        let wrong_pkg = serde_json::json!({
+            "name": "unrelated-pkg",
+            "version": "9.9.9"
+        });
+        assert_eq!(parse_npm_registry_latest_version(&wrong_pkg), None);
+
+        let bad_ver = serde_json::json!({
+            "name": "@earendil-works/pi-coding-agent",
+            "version": "not-a-semver"
+        });
+        assert_eq!(parse_npm_registry_latest_version(&bad_ver), None);
     }
 }

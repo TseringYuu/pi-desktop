@@ -91,6 +91,7 @@ export const Composer: React.FC = () => {
   const abortActive = usePiStore((s) => s.abortActive);
   const dequeueToEditor = usePiStore((s) => s.dequeueToEditor);
   const sessionState = usePiStore((s) => s.sessionState);
+  const isLoadingSession = usePiStore((s) => Boolean(s.loadingSession));
   const streamingAssistant = usePiStore((s) => s.streamingAssistant);
   const activeTools = usePiStore((s) => s.activeTools);
   const dynamicCommands = usePiStore((s) => s.dynamicCommands);
@@ -236,9 +237,10 @@ export const Composer: React.FC = () => {
     Boolean(liveBash?.running) ||
     Object.keys(activeTools ?? {}).length > 0;
   const canSend =
-    composerText.trim().length > 0 ||
-    attachments.length > 0 ||
-    composerFiles.length > 0;
+    !isLoadingSession &&
+    (composerText.trim().length > 0 ||
+      attachments.length > 0 ||
+      composerFiles.length > 0);
   const showBusyActionMenu = isBusy && canSend;
   const isBusyMenuVisible = showBusyActionMenu && busyMenuOpen;
 

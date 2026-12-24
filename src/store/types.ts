@@ -152,8 +152,8 @@ export interface UpdateSlice {
 }
 
 export interface UiSlice {
-  sidebarFilterByWorkspace: boolean;
   sidebarOpen: boolean;
+  windowFullscreen: boolean;
   themeSetting: ThemeSetting;
   theme: "dark" | "light";
   localeSetting: LocaleSetting;
@@ -162,16 +162,19 @@ export interface UiSlice {
   zoomHudVisible: boolean;
   toolsExpanded: boolean;
   thinkingVisible: boolean;
+  showLinkUrls: boolean;
   scrollToBottomNonce: number;
   activeModal: ActiveModal;
+  closeConfirmOpen: boolean;
   transcriptSearchOpen: boolean;
   transcriptSearchQuery: string;
   rpcInspectorOpen: boolean;
   toasts: ToastNotice[];
   requestScrollToBottom: () => void;
   setSidebarOpen: (open: boolean) => void;
-  setSidebarFilterByWorkspace: (val: boolean) => void;
+  setWindowFullscreen: (fullscreen: boolean) => void;
   setActiveModal: (modal: ActiveModal) => void;
+  setCloseConfirmOpen: (open: boolean) => void;
   setLocale: (setting: LocaleSetting) => void;
   setThemeSetting: (setting: ThemeSetting) => void;
   syncSystemTheme: () => void;
@@ -196,6 +199,8 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   // Boot & process state
   initialized: boolean;
   connecting: boolean;
+  /** Optimistic target session currently being switched into (cleared once synced) */
+  loadingSession: SessionSummary | null;
   connectionError: string | null;
   piMissing: boolean;
   piInstalling: boolean;
@@ -259,6 +264,8 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
 
   // Core actions
   bootstrap: () => Promise<void>;
+  requestAppExit: () => void;
+  confirmAppExit: () => Promise<void>;
   installPiCli: () => Promise<boolean>;
   recheckPiCli: () => Promise<void>;
   sendRpc: <T = unknown>(
@@ -266,7 +273,10 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
     timeoutMs?: number,
     targetRuntimeId?: number | null
   ) => Promise<T>;
-  syncSessionFromRpc: (targetRuntimeId?: number | null) => Promise<void>;
+  syncSessionFromRpc: (
+    targetRuntimeId?: number | null,
+    options?: { expectedNav?: number; skipStaticCatalog?: boolean }
+  ) => Promise<void>;
   refreshSessions: () => Promise<void>;
   refreshProviders: (fetchQuota?: boolean) => Promise<void>;
   refreshSettings: () => Promise<void>;
@@ -278,6 +288,7 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   startNewSession: () => Promise<void>;
   openSession: (session: SessionSummary) => Promise<void>;
   deleteSession: (sessionPath: string) => Promise<void>;
+  deleteSessions: (sessionPaths: string[], workspaceLabel?: string) => Promise<void>;
   renameSession: (sessionPath: string, newName: string) => Promise<void>;
   importSessionFile: (path: string) => Promise<void>;
   reloadRuntime: (options?: { silentToast?: boolean }) => Promise<void>;

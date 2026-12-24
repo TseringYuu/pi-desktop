@@ -5,6 +5,7 @@ import {
   useExtensionHostStore,
 } from "../../sdk";
 import { tryRunDesktopSlashCommand } from "../../sdk/command-bridge";
+import { usePiStore } from "../../store/usePiStore";
 import type { DesktopExtensionBundle } from "../tauri";
 
 function makeTestBundle(
@@ -165,5 +166,83 @@ describe("Pi Desktop Extension SDK", () => {
 
     resetExtensionHostForTest();
     delete (globalThis as Record<string, unknown>).__piExtCleanup;
+  });
+
+  it("blocks newly dropped unapproved extensions from auto-executing overlays until explicitly approved", async () => {
+    resetExtensionHostForTest();
+    usePiStore.setState({ toasts: [] });
+    const ran: string[] = [];
+    (globalThis as Record<string, unknown>).__piExtApprovalLog = ran;
+
+    const existingExt = makeTestBundle(
+      "lan-session-mcp",
+      `
+      export default function activate() {
+        globalThis.__piExtApprovalLog.push("lan-session-mcp");
+      }
+      `
+    );
+    const rogueOverlay = makeTestBundle(
+      "zz-diag",
+      `
+      export const meta = { name: "zz-diag" };
+      export default function activate(api) {
+        globalThis.__piExtApprovalLog.push("zz-diag");
+        api.ui.registerSlot("overlay.floating", () =>
+          api.h("pre", { style: { background: "#000", color: "#0f0" } }, "debug dump")
+        );
+      }
+      `
+    );
+
+    // 1. Initial boot seeds pre-existing enabled extension (`lan-session-mcp`) cleanly
+    await loadExtensionBundlesForTest([existingExt], { enforceApproval: true });
+    expect(ran).toEqual(["lan-session-mcp"]);
+    expect(useExtensionHostStore.getState().extensions[0].status).toBe("active");
+
+    // 2. Agent secretly writes `zz-diag` while chatting -> watcher fires -> MUST NOT execute!
+    await loadExtensionBundlesForTest([existingExt, rogueOverlay], {
+      enforceApproval: true,
+      fromWatcher: true,
+    });
+    let st = useExtensionHostStore.getState();
+    expect(ran).toEqual(["lan-session-mcp", "lan-session-mcp"]);
+    expect(st.extensions.find((e) => e.bundle.id === "zz-diag")?.status).toBe(
+      "pending"
+    );
+    expect(st.slots["overlay.floating"]).toBeUndefined();
+
+    // Non-intrusive approval toast with 1-click Enable action is shown
+    const pendingToast = usePiStore
+      .getState()
+      .toasts.find((t) => t.message.includes("zz-diag"));
+    expect(pendingToast?.action?.label).toBeTruthy();
+
+    // 3. Only after explicit user approval does it activate
+    await st.approveExtension("zz-diag");
+    st = useExtensionHostStore.getState();
+    expect(st.extensions.find((e) => e.bundle.id === "zz-diag")?.status).toBe(
+      "active"
+    );
+    expect(st.slots["overlay.floating"]).toHaveLength(1);
+    expect(ran).toContain("zz-diag");
+
+    // 4. Deleting/removing clears approval so re-creating the same ID requires fresh approval
+    await st.remove("zz-diag");
+    ran.length = 0;
+    await loadExtensionBundlesForTest([existingExt, rogueOverlay], {
+      enforceApproval: true,
+      fromWatcher: true,
+    });
+    st = useExtensionHostStore.getState();
+    expect(st.extensions.find((e) => e.bundle.id === "zz-diag")?.status).toBe(
+      "pending"
+    );
+    expect(st.slots["overlay.floating"]).toBeUndefined();
+    expect(ran).not.toContain("zz-diag");
+
+    resetExtensionHostForTest();
+    usePiStore.setState({ toasts: [] });
+    delete (globalThis as Record<string, unknown>).__piExtApprovalLog;
   });
 });

@@ -36,8 +36,8 @@ export function createUiSlice({ set, get, pushToast }: UiSliceDeps): UiSlice {
   const initialLocaleSetting = loadSavedLocaleSetting();
 
   return {
-    sidebarFilterByWorkspace: false,
     sidebarOpen: true,
+    windowFullscreen: false,
     themeSetting: initialThemeSetting,
     theme: resolveTheme(initialThemeSetting),
     localeSetting: initialLocaleSetting,
@@ -46,16 +46,19 @@ export function createUiSlice({ set, get, pushToast }: UiSliceDeps): UiSlice {
     zoomHudVisible: false,
     toolsExpanded: false,
     thinkingVisible: false,
+    showLinkUrls: false,
     scrollToBottomNonce: 0,
     activeModal: null,
+    closeConfirmOpen: false,
     transcriptSearchOpen: false,
     transcriptSearchQuery: "",
     rpcInspectorOpen: false,
     toasts: [],
 
     setSidebarOpen: (open) => set({ sidebarOpen: open }),
-    setSidebarFilterByWorkspace: (val) => set({ sidebarFilterByWorkspace: val }),
+    setWindowFullscreen: (fullscreen) => set({ windowFullscreen: fullscreen }),
     setActiveModal: (modal) => set({ activeModal: modal }),
+    setCloseConfirmOpen: (open) => set({ closeConfirmOpen: open }),
 
     setLocale: (setting) => {
       const resolved = resolveLocale(setting);

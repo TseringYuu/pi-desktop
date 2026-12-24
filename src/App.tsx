@@ -9,9 +9,11 @@ import { BootSplash } from "./components/BootSplash";
 import { PiInstallOverlay } from "./components/PiInstallOverlay";
 import { ContextMenuHost } from "./components/ui/ContextMenu";
 import { FileDropOverlay } from "./components/FileDropOverlay";
+import { ConfirmDialog } from "./components/Modals/ConfirmDialog";
 import { basename } from "./lib/relative-time";
 import { matchesPiAction } from "./lib/keybindings";
 import { isMacPlatform } from "./lib/platform";
+import { isSessionRuntimeBusy } from "./lib/session-runtime";
 import { backend, isTauriRuntime } from "./lib/tauri";
 import { translate, useI18n } from "./i18n";
 import { Slot, useExtensionHostStore } from "./sdk";
@@ -86,11 +88,16 @@ export const App: React.FC = () => {
   const { t } = useI18n();
   const bootstrap = usePiStore((s) => s.bootstrap);
   const sidebarOpen = usePiStore((s) => s.sidebarOpen);
+  const windowFullscreen = usePiStore((s) => s.windowFullscreen);
   const setSidebarOpen = usePiStore((s) => s.setSidebarOpen);
   const sessionState = usePiStore((s) => s.sessionState);
+  const loadingSession = usePiStore((s) => s.loadingSession);
   const extensionStatuses = usePiStore((s) => s.extensionStatuses);
   const activeModal = usePiStore((s) => s.activeModal);
   const setActiveModal = usePiStore((s) => s.setActiveModal);
+  const closeConfirmOpen = usePiStore((s) => s.closeConfirmOpen);
+  const setCloseConfirmOpen = usePiStore((s) => s.setCloseConfirmOpen);
+  const confirmAppExit = usePiStore((s) => s.confirmAppExit);
   const rpcInspectorOpen = usePiStore((s) => s.rpcInspectorOpen);
   const cwd = usePiStore((s) => s.cwd);
   const theme = usePiStore((s) => s.theme);
@@ -98,6 +105,9 @@ export const App: React.FC = () => {
   const streamingAssistant = usePiStore((s) => s.streamingAssistant);
   const activeTools = usePiStore((s) => s.activeTools);
   const liveBash = usePiStore((s) => s.liveBash);
+  const retryNotice = usePiStore((s) => s.retryNotice);
+  const compactionReason = usePiStore((s) => s.compactionReason);
+  const backgroundSessions = usePiStore((s) => s.backgroundSessions);
   const uiZoom = usePiStore((s) => s.uiZoom);
   const zoomHudVisible = usePiStore((s) => s.zoomHudVisible);
   const piUpdateStatus = usePiStore((s) => s.piUpdateStatus);
@@ -114,13 +124,92 @@ export const App: React.FC = () => {
     void useExtensionHostStore.getState().init();
   }, [bootstrap]);
 
-  // Follow macOS system Dark/Light mode live when desktop appearance is set to "system"
+  // Follow OS system Dark/Light mode live when desktop appearance is set to "system"
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     const onChange = () => usePiStore.getState().syncSystemTheme();
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  // Sync native OS window chrome (e.g. Windows 11 dark/light title bar) with app theme
+  useEffect(() => {
+    void backend.setWindowTheme(theme);
+  }, [theme]);
+
+  // Track native window fullscreen state so macOS traffic-light top/left insets collapse cleanly
+  useEffect(() => {
+    let active = true;
+    let rafId: number | null = null;
+    let unlisten: (() => void) | null = null;
+
+    const syncFullscreen = () => {
+      void backend.isWindowFullscreen().then((fs) => {
+        if (!active) return;
+        if (usePiStore.getState().windowFullscreen !== fs) {
+          usePiStore.getState().setWindowFullscreen(fs);
+        }
+      });
+    };
+
+    const scheduleSync = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncFullscreen();
+      });
+    };
+
+    syncFullscreen();
+    void backend
+      .onWindowFullscreen((fs) => {
+        if (active) usePiStore.getState().setWindowFullscreen(fs);
+      })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+
+    window.addEventListener("resize", scheduleSync);
+    document.addEventListener("fullscreenchange", scheduleSync);
+
+    return () => {
+      active = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      unlisten?.();
+      window.removeEventListener("resize", scheduleSync);
+      document.removeEventListener("fullscreenchange", scheduleSync);
+    };
+  }, []);
+
+  // Intercept window close / Cmd+Q / Dock Quit and present a friendly confirmation dialog
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void backend
+      .onAppCloseRequested(() => {
+        if (active) {
+          usePiStore.getState().requestAppExit();
+        }
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+          void backend.setCloseGuardReady(true);
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      void backend.setCloseGuardReady(false);
+      unlisten?.();
+    };
   }, []);
 
   // Harden desktop WebView: disable file-drop navigation and pinch-zoom
@@ -337,7 +426,14 @@ export const App: React.FC = () => {
       // Copy Last Assistant Message (`app.message.copy`, default Ctrl+X)
       if (matchesPiAction(e, "app.message.copy", kb)) {
         const sel = window.getSelection()?.toString();
-        if (!sel) {
+        const activeEl = document.activeElement;
+        const hasInputSelection =
+          (activeEl instanceof HTMLTextAreaElement ||
+            activeEl instanceof HTMLInputElement) &&
+          activeEl.selectionStart !== null &&
+          activeEl.selectionEnd !== null &&
+          activeEl.selectionStart !== activeEl.selectionEnd;
+        if (!sel && !hasInputSelection) {
           e.preventDefault();
           void store.copyLastAssistant();
         }
@@ -459,7 +555,23 @@ export const App: React.FC = () => {
   const isAgentBusy = Boolean(
     isStreaming || Object.keys(activeTools).length > 0 || liveBash?.running
   );
-  const headerSessionName = sessionState?.sessionName || (cwd ? basename(cwd) : "");
+  const isForegroundBusy = isSessionRuntimeBusy({
+    sessionState,
+    messages: [],
+    streamingAssistant,
+    activeTools,
+    liveBash,
+    steeringQueue: [],
+    followUpQueue: [],
+    retryNotice,
+    compactionReason,
+  });
+  const runningSessionCount =
+    (isForegroundBusy ? 1 : 0) +
+    Object.values(backgroundSessions).filter(isSessionRuntimeBusy).length;
+  const headerSessionName = loadingSession
+    ? loadingSession.name || loadingSession.firstMessage || (cwd ? basename(cwd) : "")
+    : sessionState?.sessionName || (cwd ? basename(cwd) : "");
   const headerSlotProps = {
     cwd,
     sessionName: headerSessionName,
@@ -482,24 +594,30 @@ export const App: React.FC = () => {
 
       {/* Main Conversation Column */}
       <main data-pi-region="main" className="flex-1 min-w-0 h-full flex flex-col">
-        {/* Ultra-minimal top titlebar / window drag strip — vertically aligned with macOS traffic lights on macOS, compact native bar on Windows/Linux */}
+        {/* Ultra-minimal top titlebar / window drag strip — clears macOS traffic lights when windowed, aligns cleanly with Sidebar search row in fullscreen & Windows/Linux */}
         <header
           data-pi-region="header"
           data-tauri-drag-region
           className="shrink-0 select-none"
           style={{
-            height: isMacPlatform() ? `${Math.max(36 / uiZoom, 32)}px` : "38px",
+            height:
+              isMacPlatform() && !windowFullscreen
+                ? `${Math.max(36 / uiZoom, 32)}px`
+                : "46px",
+            transition: "height 160ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         >
           <div
             data-tauri-drag-region
             className="flex items-center justify-between pr-4"
             style={{
-              height: isMacPlatform() ? `${29 / uiZoom}px` : "100%",
+              height:
+                isMacPlatform() && !windowFullscreen ? `${29 / uiZoom}px` : "100%",
               paddingLeft:
-                !isMacPlatform() || sidebarOpen
+                !isMacPlatform() || windowFullscreen || sidebarOpen
                   ? "14px"
                   : `${Math.round(78 / uiZoom)}px`,
+              transition: "padding-left 160ms cubic-bezier(0.22, 1, 0.36, 1)",
             }}
           >
             <div className="flex items-center gap-1.5 min-w-0">
@@ -724,6 +842,26 @@ export const App: React.FC = () => {
             <ExtensionsModal initialTab={activeModal.tab} onClose={closeModal} />
           )}
         </Suspense>
+      )}
+
+      {/* Friendly App Quit Confirmation Dialog */}
+      {closeConfirmOpen && (
+        <ConfirmDialog
+          title={t("app.quitTitle")}
+          description={t("app.quitDesc")}
+          warning={
+            runningSessionCount > 0
+              ? t("app.quitRunningWarn", { count: runningSessionCount })
+              : piUpgrading
+              ? t("app.quitUpgradingWarn")
+              : undefined
+          }
+          cancelLabel={t("app.quitCancel")}
+          confirmLabel={t("app.quitConfirm")}
+          danger={runningSessionCount > 0 || piUpgrading}
+          onCancel={() => setCloseConfirmOpen(false)}
+          onConfirm={confirmAppExit}
+        />
       )}
 
       {/* Auto-install Pi CLI onboarding overlay when Pi is missing */}

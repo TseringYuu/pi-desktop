@@ -1,7 +1,7 @@
 {
   "name": "pi-desktop",
-  "version": "1.10.0",
-  "piCompatVersion": "1.10.0",
+  "version": "1.11.0",
+  "piCompatVersion": "1.11.0",
   "private": false,
   "description": "Unofficial minimalist open-source desktop client for Pi Coding Agent built with Tauri v2, TypeScript, and Pi RPC",
   "author": "Tsering Yuu",

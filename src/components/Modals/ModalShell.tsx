@@ -99,7 +99,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center px-5 pt-[64px] pb-6"
-      style={{ background: "rgba(0, 0, 0, 0.52)", backdropFilter: "blur(2px)" }}
+      style={{ background: "rgba(0, 0, 0, 0.56)" }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

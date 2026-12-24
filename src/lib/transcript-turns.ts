@@ -285,12 +285,140 @@ export function buildDisplayMessagesFromEntries(
   return messages;
 }
 
+function buildAssistantTurnItem(
+  pendingAssistants: AssistantMessage[],
+  pendingStartIdx: number,
+  isTurnInProgress: boolean,
+  hasLiveStreamMsg: boolean,
+  overrideKey?: string
+): AssistantTurnItem | null {
+  if (pendingAssistants.length === 0) return null;
+
+  const segments: AssistantTurnSegment[] = [];
+  const thinkingBlocks: ThinkingBlockEntry[] = [];
+  const plainParts: string[] = [];
+  const errorMessages: string[] = [];
+  let totalTokens = 0;
+  let totalCost = 0;
+  let model: string | undefined;
+  let timestamp = 0;
+  let aborted = false;
+  let latestStatus: string | undefined;
+
+  for (let mi = 0; mi < pendingAssistants.length; mi++) {
+    const msg = pendingAssistants[mi];
+    const isLastMsg = mi === pendingAssistants.length - 1;
+
+    if (msg.timestamp > timestamp) timestamp = msg.timestamp;
+    if (msg.model) model = msg.model;
+    if (msg.usage) {
+      totalTokens += msg.usage.totalTokens || 0;
+      totalCost += msg.usage.cost?.total || 0;
+    }
+    if (isLastMsg && !isTurnInProgress) {
+      if (msg.errorMessage) errorMessages.push(msg.errorMessage);
+      if (msg.stopReason === "aborted") aborted = true;
+    }
+
+    const textForCopy = extractAssistantPlainText(msg);
+    if (textForCopy) plainParts.push(textForCopy);
+
+    for (let bi = 0; bi < msg.content.length; bi++) {
+      const block = msg.content[bi];
+      const isLastBlock = isLastMsg && bi === msg.content.length - 1;
+
+      if (block.type === "thinking") {
+        const trimmedThinking = block.thinking?.trim() ?? "";
+        if (trimmedThinking.length > 0 || block.redacted) {
+          const parsed =
+            trimmedThinking.length > 0
+              ? parseThinkingSummary(
+                  trimmedThinking,
+                  hasLiveStreamMsg && isLastBlock
+                )
+              : null;
+          thinkingBlocks.push({
+            text: trimmedThinking,
+            redacted: Boolean(block.redacted),
+            isStatusOnly: parsed?.isStatusSummaryOnly ?? false,
+          });
+          if (isTurnInProgress && parsed) {
+            const candidate =
+              parsed.statusTitles.length > 0
+                ? parsed.statusTitles[parsed.statusTitles.length - 1]
+                : parsed.preview;
+            if (candidate) {
+              latestStatus = candidate;
+            }
+          }
+        }
+      } else if (block.type === "toolCall") {
+        const prev = segments[segments.length - 1];
+        if (prev && prev.kind === "toolGroup") {
+          prev.calls.push(block);
+        } else {
+          segments.push({
+            kind: "toolGroup",
+            calls: [block],
+          });
+        }
+      } else if (block.type === "text") {
+        if (block.text && block.text.trim().length > 0) {
+          const prev = segments[segments.length - 1];
+          if (prev && prev.kind === "text") {
+            prev.text = `${prev.text}\n\n${block.text}`;
+          } else {
+            segments.push({ kind: "text", text: block.text });
+          }
+          // Once visible reply text arrives, clear earlier pre-tool status
+          latestStatus = undefined;
+        }
+      }
+    }
+  }
+
+  if (isTurnInProgress && latestStatus) {
+    const lastSeg = segments[segments.length - 1];
+    if (lastSeg && lastSeg.kind === "toolGroup") {
+      lastSeg.activeStatus = latestStatus;
+    }
+  }
+
+  const liveStatus = isTurnInProgress ? latestStatus : undefined;
+  const hasVisibleBody =
+    segments.length > 0 ||
+    thinkingBlocks.length > 0 ||
+    Boolean(liveStatus) ||
+    errorMessages.length > 0 ||
+    aborted;
+
+  if (!hasVisibleBody && !isTurnInProgress) return null;
+
+  const firstTs = pendingAssistants[0]?.timestamp ?? pendingStartIdx;
+  return {
+    kind: "assistantTurn",
+    key: overrideKey ?? `turn-${firstTs}-${pendingStartIdx}`,
+    messages: pendingAssistants,
+    segments,
+    thinkingBlocks,
+    liveStatus,
+    plainText: plainParts.join("\n\n").trim(),
+    timestamp,
+    model,
+    totalTokens,
+    totalCost,
+    errorMessages,
+    aborted,
+    isStreaming: isTurnInProgress,
+  };
+}
+
 /**
  * Group transcript messages into renderable items:
  * - Consecutive assistant loop messages (with interleaved toolResult / system messages)
  *   are coalesced into a single `AssistantTurnItem` with ONE footer per turn.
- * - Thinking blocks are not rendered as standalone panels; while a turn is in progress,
- *   only the latest status title is surfaced on the active tool group (or turn status).
+ * - Thinking blocks are preserved for `ThinkingDisclosure`; while a turn is in progress,
+ *   the latest status title is surfaced on the active tool group (or turn status).
  * - Adjacent `toolCall` blocks across loop iterations merge cleanly into one `toolGroup`.
  */
 export function buildTranscriptItems(
@@ -303,126 +431,13 @@ export function buildTranscriptItems(
   let pendingStartIdx = 0;
 
   const flushAssistants = (isTurnInProgress: boolean, hasLiveStreamMsg: boolean) => {
-    if (pendingAssistants.length === 0) return;
-
-    const segments: AssistantTurnSegment[] = [];
-    const thinkingBlocks: ThinkingBlockEntry[] = [];
-    const plainParts: string[] = [];
-    const errorMessages: string[] = [];
-    let totalTokens = 0;
-    let totalCost = 0;
-    let model: string | undefined;
-    let timestamp = 0;
-    let aborted = false;
-    let latestStatus: string | undefined;
-
-    for (let mi = 0; mi < pendingAssistants.length; mi++) {
-      const msg = pendingAssistants[mi];
-      const isLastMsg = mi === pendingAssistants.length - 1;
-
-      if (msg.timestamp > timestamp) timestamp = msg.timestamp;
-      if (msg.model) model = msg.model;
-      if (msg.usage) {
-        totalTokens += msg.usage.totalTokens || 0;
-        totalCost += msg.usage.cost?.total || 0;
-      }
-      if (isLastMsg && !isTurnInProgress) {
-        if (msg.errorMessage) errorMessages.push(msg.errorMessage);
-        if (msg.stopReason === "aborted") aborted = true;
-      }
-
-      const textForCopy = extractAssistantPlainText(msg);
-      if (textForCopy) plainParts.push(textForCopy);
-
-      for (let bi = 0; bi < msg.content.length; bi++) {
-        const block = msg.content[bi];
-        const isLastBlock = isLastMsg && bi === msg.content.length - 1;
-
-        if (block.type === "thinking") {
-          const trimmedThinking = block.thinking?.trim() ?? "";
-          if (trimmedThinking.length > 0 || block.redacted) {
-            const parsed =
-              trimmedThinking.length > 0
-                ? parseThinkingSummary(
-                    trimmedThinking,
-                    hasLiveStreamMsg && isLastBlock
-                  )
-                : null;
-            thinkingBlocks.push({
-              text: trimmedThinking,
-              redacted: Boolean(block.redacted),
-              isStatusOnly: parsed?.isStatusSummaryOnly ?? false,
-            });
-            if (isTurnInProgress && parsed) {
-              const candidate =
-                parsed.statusTitles.length > 0
-                  ? parsed.statusTitles[parsed.statusTitles.length - 1]
-                  : parsed.preview;
-              if (candidate) {
-                latestStatus = candidate;
-              }
-            }
-          }
-        } else if (block.type === "toolCall") {
-          const prev = segments[segments.length - 1];
-          if (prev && prev.kind === "toolGroup") {
-            prev.calls.push(block);
-          } else {
-            segments.push({
-              kind: "toolGroup",
-              calls: [block],
-            });
-          }
-        } else if (block.type === "text") {
-          if (block.text && block.text.trim().length > 0) {
-            const prev = segments[segments.length - 1];
-            if (prev && prev.kind === "text") {
-              prev.text = `${prev.text}\n\n${block.text}`;
-            } else {
-              segments.push({ kind: "text", text: block.text });
-            }
-            // Once visible reply text arrives, clear earlier pre-tool status
-            latestStatus = undefined;
-          }
-        }
-      }
-    }
-
-    if (isTurnInProgress && latestStatus) {
-      const lastSeg = segments[segments.length - 1];
-      if (lastSeg && lastSeg.kind === "toolGroup") {
-        lastSeg.activeStatus = latestStatus;
-      }
-    }
-
-    const liveStatus = isTurnInProgress ? latestStatus : undefined;
-    const hasVisibleBody =
-      segments.length > 0 ||
-      thinkingBlocks.length > 0 ||
-      Boolean(liveStatus) ||
-      errorMessages.length > 0 ||
-      aborted;
-
-    if (hasVisibleBody || isTurnInProgress) {
-      const firstTs = pendingAssistants[0]?.timestamp ?? pendingStartIdx;
-      items.push({
-        kind: "assistantTurn",
-        key: `turn-${firstTs}-${pendingStartIdx}`,
-        messages: pendingAssistants,
-        segments,
-        thinkingBlocks,
-        liveStatus,
-        plainText: plainParts.join("\n\n").trim(),
-        timestamp,
-        model,
-        totalTokens,
-        totalCost,
-        errorMessages,
-        aborted,
-        isStreaming: isTurnInProgress,
-      });
-    }
-
+    const built = buildAssistantTurnItem(
+      pendingAssistants,
+      pendingStartIdx,
+      isTurnInProgress,
+      hasLiveStreamMsg
+    );
+    if (built) items.push(built);
     pendingAssistants = [];
   };
 
@@ -455,6 +470,55 @@ export function buildTranscriptItems(
   }
 
   return items;
+}
+
+/**
+ * O(1) incremental overlay of the active streaming assistant onto pre-built settled
+ * transcript items. Preserves strict object identity for every historical turn so
+ * `React.memo` on mounted rows & minimap entries never invalidates on streaming tokens.
+ */
+export function applyStreamingToTranscript(
+  settledItems: TranscriptItem[],
+  settledMessageCount: number,
+  streamingAssistant: AssistantMessage | null,
+  isAgentBusy: boolean
+): TranscriptItem[] {
+  if (!streamingAssistant && !isAgentBusy) {
+    return settledItems;
+  }
+
+  const last =
+    settledItems.length > 0 ? settledItems[settledItems.length - 1] : null;
+
+  if (last && last.kind === "assistantTurn") {
+    const nextAssistants = streamingAssistant
+      ? [...last.messages, streamingAssistant]
+      : last.messages;
+    const updatedLast = buildAssistantTurnItem(
+      nextAssistants,
+      settledMessageCount,
+      true,
+      Boolean(streamingAssistant),
+      last.key
+    );
+    if (!updatedLast) return settledItems;
+    const copy = settledItems.slice();
+    copy[copy.length - 1] = updatedLast;
+    return copy;
+  }
+
+  if (!streamingAssistant) {
+    return settledItems;
+  }
+
+  const liveTurn = buildAssistantTurnItem(
+    [streamingAssistant],
+    settledMessageCount,
+    true,
+    true
+  );
+  if (!liveTurn) return settledItems;
+  return [...settledItems, liveTurn];
 }
 
 /**

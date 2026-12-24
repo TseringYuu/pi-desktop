@@ -6,16 +6,20 @@ import { Collapsible } from "../ui/Collapsible";
 import { BoundedScrollBox } from "../ui/BoundedScrollBox";
 import { MarkdownBody } from "./MarkdownBody";
 
+const MAX_MARKDOWN_THINKING_CHARS = 16_000;
+
 /**
  * Quiet, borderless reasoning disclosure aligned with Pi CLI `hideThinkingBlock` & `Ctrl+T`.
  * - Hidden cleanly when `globalVisible === false` (unless manually expanded per turn).
  * - Shows full muted italic reasoning prose when `globalVisible === true`, with per-turn toggle.
+ * - Uses single-node plain text while streaming or for very long multi-loop thinking dumps (>16k chars)
+ *   so toggling visibility mid-stream never triggers heavy synchronous Markdown/DOM rebuilds.
  */
 export const ThinkingDisclosure: React.FC<{
   blocks: ThinkingBlockEntry[];
   globalVisible: boolean;
   isStreaming: boolean;
-}> = ({ blocks, globalVisible, isStreaming }) => {
+}> = React.memo(({ blocks, globalVisible, isStreaming }) => {
   const { t } = useI18n();
   const [localOverride, setLocalOverride] = useState<boolean | null>(null);
 
@@ -39,6 +43,7 @@ export const ThinkingDisclosure: React.FC<{
   if (!globalVisible && localOverride === null) return null;
 
   const isExpanded = localOverride ?? globalVisible;
+  const usePlainText = isStreaming || combinedText.length > MAX_MARKDOWN_THINKING_CHARS;
 
   return (
     <div className="my-1" data-pi-part="thinking-block">
@@ -68,13 +73,22 @@ export const ThinkingDisclosure: React.FC<{
           }}
         >
           <BoundedScrollBox maxHeight={340} scrollClassName="pr-2.5">
-            <MarkdownBody
-              text={combinedText}
-              className="pi-markdown pi-markdown-thinking"
-            />
+            {usePlainText ? (
+              <div
+                data-testid="thinking-plain-body"
+                className="pi-markdown pi-markdown-thinking whitespace-pre-wrap break-words"
+              >
+                {combinedText}
+              </div>
+            ) : (
+              <MarkdownBody
+                text={combinedText}
+                className="pi-markdown pi-markdown-thinking"
+              />
+            )}
           </BoundedScrollBox>
         </div>
       </Collapsible>
     </div>
   );
-};
+});

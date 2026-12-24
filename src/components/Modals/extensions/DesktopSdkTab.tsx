@@ -239,6 +239,12 @@ export const DesktopSdkTab: React.FC<{
                     color: "var(--status-ok)",
                     bg: "rgba(99, 179, 130, 0.12)",
                   }
+                : rec.status === "pending"
+                ? {
+                    label: t("ext.statusPending"),
+                    color: "var(--status-warn)",
+                    bg: "rgba(222, 176, 86, 0.12)",
+                  }
                 : rec.status === "error"
                 ? {
                     label: t("ext.statusError"),
@@ -339,7 +345,7 @@ export const DesktopSdkTab: React.FC<{
 
                   <div className="flex items-center gap-2 shrink-0 pt-0.5">
                     <Switch
-                      checked={rec.bundle.enabled}
+                      checked={rec.status !== "pending" && rec.bundle.enabled}
                       disabled={isBusy}
                       onChange={(val) => void handleToggle(rec.bundle.id, val)}
                     />

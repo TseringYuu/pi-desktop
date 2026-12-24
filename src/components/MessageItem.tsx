@@ -50,6 +50,7 @@ interface AssistantTurnViewProps {
   activeTools: Record<string, ActiveToolExecution>;
   toolsExpanded: boolean;
   thinkingVisible: boolean;
+  isCompacting?: boolean;
   nowTick: number;
   onForkRequest?: () => void;
 }
@@ -67,6 +68,7 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(
     activeTools,
     toolsExpanded,
     thinkingVisible,
+    isCompacting = false,
     nowTick,
     onForkRequest,
   }) => {
@@ -126,7 +128,13 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(
                 />
               );
             }
-            return <MarkdownBody key={`tx-${idx}`} text={seg.text} />;
+            return (
+              <MarkdownBody
+                key={`tx-${idx}`}
+                text={seg.text}
+                streaming={turn.isStreaming && idx === turn.segments.length - 1}
+              />
+            );
           })}
 
           {turn.errorMessages.map((errMsg, idx) => (
@@ -150,24 +158,26 @@ export const AssistantTurnView: React.FC<AssistantTurnViewProps> = React.memo(
 
         {/* Unified turn footer */}
         {turn.isStreaming ? (
-          <Slot
-            name="chat.turnLoading"
-            props={{
-              isAgentBusy: true,
-              isStreaming: true,
-              liveStatus: turn.liveStatus ?? null,
-              isShowingToolStatus,
-            }}
-            fallback={({ isShowingToolStatus: hideForTool, liveStatus: statusText }) =>
-              hideForTool ? null : (
-                <div className="mt-2 h-[24px] flex items-center text-[12px] select-none min-w-0">
-                  <span className="pi-text-shimmer truncate">
-                    {statusText || t("msg.responding")}
-                  </span>
-                </div>
-              )
-            }
-          />
+          isCompacting ? null : (
+            <Slot
+              name="chat.turnLoading"
+              props={{
+                isAgentBusy: true,
+                isStreaming: true,
+                liveStatus: turn.liveStatus ?? null,
+                isShowingToolStatus,
+              }}
+              fallback={({ isShowingToolStatus: hideForTool, liveStatus: statusText }) =>
+                hideForTool ? null : (
+                  <div className="mt-2 h-[24px] flex items-center text-[12px] select-none min-w-0">
+                    <span className="pi-text-shimmer truncate">
+                      {statusText || t("msg.responding")}
+                    </span>
+                  </div>
+                )
+              }
+            />
+          )
         ) : (
           (turn.plainText || turn.timestamp > 0) && (
             <Slot

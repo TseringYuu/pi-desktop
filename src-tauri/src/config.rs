@@ -68,8 +68,13 @@ pub struct ShareResult {
 pub struct CustomModelSpec {
     pub id: String,
     pub name: Option<String>,
+    /// Pi 1.11.0 `models.json` entry type: `"chat"` (default/omitted), `"classifier"`, or `"image"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
     pub api: Option<String>,
+    #[serde(default)]
     pub reasoning: bool,
+    #[serde(default)]
     pub supports_image: bool,
     pub context_window: Option<u64>,
     pub max_tokens: Option<u64>,
@@ -312,9 +317,20 @@ fn mask_api_key_hint(raw: &str) -> String {
     }
 }
 
+fn normalize_custom_model_type(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some("classifier") => "classifier",
+        Some("image") => "image",
+        _ => "chat",
+    }
+}
+
 pub fn load_custom_providers() -> Vec<CustomProviderConfig> {
-    let models_path = get_agent_dir().join("models.json");
-    let root = read_json_object(&models_path);
+    load_custom_providers_from(&get_agent_dir().join("models.json"))
+}
+
+fn load_custom_providers_from(models_path: &Path) -> Vec<CustomProviderConfig> {
+    let root = read_json_object(models_path);
     let Some(providers) = root.get("providers").and_then(|v| v.as_object()) else {
         return Vec::new();
     };
@@ -337,6 +353,12 @@ pub fn load_custom_providers() -> Vec<CustomProviderConfig> {
                     .filter_map(|m| {
                         let mobj = m.as_object()?;
                         let id = mobj.get("id")?.as_str()?.to_string();
+                        let model_type = mobj
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| matches!(*s, "chat" | "classifier" | "image"))
+                            .map(|s| s.to_string());
                         let supports_image = mobj
                             .get("input")
                             .and_then(|v| v.as_array())
@@ -348,6 +370,7 @@ pub fn load_custom_providers() -> Vec<CustomProviderConfig> {
                                 .get("name")
                                 .and_then(|v| v.as_str())
                                 .map(|s| s.to_string()),
+                            model_type,
                             api: mobj
                                 .get("api")
                                 .and_then(|v| v.as_str())
@@ -396,13 +419,19 @@ pub fn load_custom_providers() -> Vec<CustomProviderConfig> {
 pub fn save_custom_provider(
     payload: SaveCustomProviderPayload,
 ) -> Result<Vec<CustomProviderConfig>, String> {
+    save_custom_provider_to(&get_agent_dir().join("models.json"), payload)
+}
+
+fn save_custom_provider_to(
+    models_path: &Path,
+    payload: SaveCustomProviderPayload,
+) -> Result<Vec<CustomProviderConfig>, String> {
     let new_id = payload.id.trim().to_string();
     if new_id.is_empty() {
         return Err("Provider ID 不能为空".to_string());
     }
 
-    let models_path = get_agent_dir().join("models.json");
-    let mut root = read_json_object(&models_path);
+    let mut root = read_json_object(models_path);
     let root_map = root.as_object_mut().ok_or("Invalid models.json root")?;
     let providers_val = root_map
         .entry("providers".to_string())
@@ -412,7 +441,8 @@ pub fn save_custom_provider(
     }
     let providers_map = providers_val.as_object_mut().unwrap();
 
-    // Preserve unknown/advanced fields (compat, headers, cost, modelOverrides, etc.)
+    // Preserve unknown/advanced fields (compat, headers, cost, modelOverrides,
+    // imageModelOverrides, classifierModelOverrides, etc.)
     let lookup_key = payload
         .original_id
         .as_deref()
@@ -424,20 +454,25 @@ pub fn save_custom_provider(
         .cloned()
         .unwrap_or_default();
 
-    // Index existing models by ID so we preserve their `cost`, `compat`, `headers`, etc.
-    let existing_models_by_id: std::collections::HashMap<String, Map<String, Value>> = existing_obj
-        .get("models")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| {
-                    let obj = m.as_object()?;
-                    let mid = obj.get("id")?.as_str()?.to_string();
-                    Some((mid, obj.clone()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // Pi 1.11.0: index existing models by `(type, id)` so chat / classifier / image entries
+    // sharing an ID preserve their own `cost`, `compat`, `output`, `headers`, etc.
+    let existing_models_by_key: std::collections::HashMap<(String, String), Map<String, Value>> =
+        existing_obj
+            .get("models")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| {
+                        let obj = m.as_object()?;
+                        let mid = obj.get("id")?.as_str()?.to_string();
+                        let mtype =
+                            normalize_custom_model_type(obj.get("type").and_then(|v| v.as_str()))
+                                .to_string();
+                        Some(((mtype, mid), obj.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
     if let Some(name) = payload
         .name
@@ -497,8 +532,20 @@ pub fn save_custom_provider(
         if mid.is_empty() {
             continue;
         }
-        let mut mobj = existing_models_by_id.get(&mid).cloned().unwrap_or_default();
+        let mtype = normalize_custom_model_type(m.model_type.as_deref());
+        let mut mobj = existing_models_by_key
+            .get(&(mtype.to_string(), mid.clone()))
+            .cloned()
+            .unwrap_or_default();
         mobj.insert("id".to_string(), Value::String(mid));
+        if mtype == "chat" {
+            // Keep existing explicit `"type": "chat"` if present, otherwise omit for backwards compatibility
+            if mobj.get("type").and_then(|v| v.as_str()) != Some("chat") {
+                mobj.remove("type");
+            }
+        } else {
+            mobj.insert("type".to_string(), Value::String(mtype.to_string()));
+        }
         if let Some(n) = m.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             mobj.insert("name".to_string(), Value::String(n.to_string()));
         } else {
@@ -509,7 +556,6 @@ pub fn save_custom_provider(
         } else {
             mobj.remove("api");
         }
-        mobj.insert("reasoning".to_string(), Value::Bool(m.reasoning));
         let input_arr = if m.supports_image {
             vec![
                 Value::String("text".to_string()),
@@ -519,11 +565,30 @@ pub fn save_custom_provider(
             vec![Value::String("text".to_string())]
         };
         mobj.insert("input".to_string(), Value::Array(input_arr));
-        if let Some(cw) = m.context_window {
+
+        if mtype == "chat" {
+            mobj.insert("reasoning".to_string(), Value::Bool(m.reasoning));
+            if let Some(cw) = m.context_window {
+                mobj.insert("contextWindow".to_string(), Value::from(cw));
+            }
+            if let Some(mt) = m.max_tokens {
+                mobj.insert("maxTokens".to_string(), Value::from(mt));
+            }
+        } else if mtype == "classifier" {
+            // Classifier schema in Pi 1.11.0 does not take `reasoning` or `maxTokens`,
+            // and requires `contextWindow`.
+            mobj.remove("reasoning");
+            mobj.remove("maxTokens");
+            let cw = m
+                .context_window
+                .or_else(|| mobj.get("contextWindow").and_then(|v| v.as_u64()))
+                .unwrap_or(32768);
             mobj.insert("contextWindow".to_string(), Value::from(cw));
-        }
-        if let Some(mt) = m.max_tokens {
-            mobj.insert("maxTokens".to_string(), Value::from(mt));
+        } else {
+            // Image model schema in Pi 1.11.0 does not take `reasoning`, `contextWindow`, or `maxTokens`.
+            mobj.remove("reasoning");
+            mobj.remove("contextWindow");
+            mobj.remove("maxTokens");
         }
         next_models.push(Value::Object(mobj));
     }
@@ -546,8 +611,8 @@ pub fn save_custom_provider(
     }
     providers_map.insert(new_id, Value::Object(existing_obj));
 
-    write_json_atomic(&models_path, &root, true)?;
-    Ok(load_custom_providers())
+    write_json_atomic(models_path, &root, true)?;
+    Ok(load_custom_providers_from(models_path))
 }
 
 pub fn delete_custom_provider(provider_id: &str) -> Result<Vec<CustomProviderConfig>, String> {
@@ -1010,19 +1075,38 @@ pub fn resolve_local_path(raw: &str, cwd: Option<&str>) -> ResolvedLocalPath {
         trimmed.to_string()
     };
 
-    let without_at = decoded.strip_prefix('@').unwrap_or(&decoded);
-    let clean = strip_line_suffix(without_at).trim();
-
-    let expanded = expand_tilde(clean);
-    let joined = if expanded.is_absolute() {
-        expanded
-    } else if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
-        Path::new(dir).join(expanded)
-    } else {
-        expanded
+    let resolve_candidate = |candidate: &str| -> PathBuf {
+        let clean = strip_line_suffix(candidate).trim();
+        let expanded = expand_tilde(clean);
+        let joined = if expanded.is_absolute() {
+            expanded
+        } else if let Some(dir) = cwd.map(str::trim).filter(|d| !d.is_empty()) {
+            Path::new(dir).join(expanded)
+        } else {
+            expanded
+        };
+        normalize_lexical_path(&joined)
     };
 
-    let normalized = normalize_lexical_path(&joined);
+    // Pi 1.11.0 (#12758): preserve a leading `@` (e.g. `@types/global.d.ts`) and internal Unicode
+    // spaces (e.g. `会議　メモ.md`) by checking the path as written first, only falling back to
+    // stripping a legacy `@file` mention prefix when the literal path does not exist.
+    let literal = resolve_candidate(&decoded);
+    let normalized = if literal.exists() {
+        literal
+    } else if let Some(stripped) = decoded.strip_prefix('@') {
+        let fallback = resolve_candidate(stripped);
+        if fallback.exists()
+            || (!literal.parent().is_some_and(|p| p.exists())
+                && fallback.parent().is_some_and(|p| p.exists()))
+        {
+            fallback
+        } else {
+            literal
+        }
+    } else {
+        literal
+    };
     let exists = normalized.exists();
     let is_dir = normalized.is_dir();
     let is_file = normalized.is_file();
@@ -1211,6 +1295,127 @@ mod tests {
             missing.existing_parent.as_deref(),
             Some(sub.to_string_lossy().as_ref())
         );
+
+        // Pi 1.11.0 (#12758): real leading `@` dirs and Unicode ideographic spaces stay intact
+        let at_dir = tmp.join("@types");
+        fs::create_dir_all(&at_dir).unwrap();
+        let at_file = at_dir.join("global.d.ts");
+        fs::write(&at_file, "export {};\n").unwrap();
+        let unicode_file = tmp.join("会議\u{3000}メモ.md");
+        fs::write(&unicode_file, "# memo\n").unwrap();
+
+        let r_at = resolve_local_path("@types/global.d.ts", Some(&cwd));
+        assert!(r_at.exists && r_at.is_file);
+        assert!(r_at.path.replace('\\', "/").ends_with("@types/global.d.ts"));
+
+        let r_uni = resolve_local_path("会議\u{3000}メモ.md", Some(&cwd));
+        assert!(r_uni.exists && r_uni.is_file);
+        assert!(r_uni.path.ends_with("会議\u{3000}メモ.md"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn custom_providers_round_trip_pi_1_11_classifier_image_and_override_fields() {
+        let tmp = std::env::temp_dir().join(format!("pi_cfg_models_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let models_path = tmp.join("models.json");
+
+        let seed = serde_json::json!({
+            "providers": {
+                "custom-gw": {
+                    "baseUrl": "https://gw.example.com/v1",
+                    "api": "openai-completions",
+                    "apiKey": "$GW_KEY",
+                    "imageModelOverrides": {
+                        "img-1": { "cost": { "imageOutput": 0.04 } }
+                    },
+                    "classifierModelOverrides": {
+                        "clf-1": { "compat": { "imageInput": "images" } }
+                    },
+                    "models": [
+                        {
+                            "id": "shared-id",
+                            "name": "Chat Model",
+                            "reasoning": true,
+                            "input": ["text", "image"],
+                            "contextWindow": 128000,
+                            "maxTokens": 16384
+                        },
+                        {
+                            "id": "shared-id",
+                            "type": "classifier",
+                            "name": "Decision Model",
+                            "api": "typesafe-system-one",
+                            "input": ["text", "image"],
+                            "contextWindow": 65536,
+                            "compat": { "imageInput": "assets" }
+                        },
+                        {
+                            "id": "img-gen",
+                            "type": "image",
+                            "name": "Image Gen",
+                            "api": "openai-images",
+                            "input": ["text"],
+                            "output": ["image"]
+                        }
+                    ]
+                }
+            }
+        });
+        fs::write(&models_path, serde_json::to_string_pretty(&seed).unwrap()).unwrap();
+
+        let loaded = load_custom_providers_from(&models_path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].models.len(), 3);
+        assert_eq!(loaded[0].models[0].model_type, None);
+        assert_eq!(
+            loaded[0].models[1].model_type.as_deref(),
+            Some("classifier")
+        );
+        assert_eq!(loaded[0].models[2].model_type.as_deref(), Some("image"));
+
+        // Save back and verify classifier/image schemas + provider-level overrides are preserved intact
+        let saved = save_custom_provider_to(
+            &models_path,
+            SaveCustomProviderPayload {
+                id: "custom-gw".to_string(),
+                original_id: Some("custom-gw".to_string()),
+                name: None,
+                base_url: Some("https://gw.example.com/v1".to_string()),
+                api: Some("openai-completions".to_string()),
+                api_key: None,
+                clear_api_key: None,
+                auth_header: Some(false),
+                models: loaded[0].models.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(saved[0].models.len(), 3);
+
+        let raw: Value = serde_json::from_str(&fs::read_to_string(&models_path).unwrap()).unwrap();
+        let prov = &raw["providers"]["custom-gw"];
+        assert!(prov["imageModelOverrides"]["img-1"].is_object());
+        assert!(prov["classifierModelOverrides"]["clf-1"].is_object());
+
+        let models = prov["models"].as_array().unwrap();
+        assert_eq!(models[0]["reasoning"], Value::Bool(true));
+        assert!(models[0].get("type").is_none());
+
+        assert_eq!(models[1]["type"], "classifier");
+        assert_eq!(models[1]["api"], "typesafe-system-one");
+        assert_eq!(models[1]["contextWindow"], 65536);
+        assert_eq!(models[1]["compat"]["imageInput"], "assets");
+        assert!(models[1].get("reasoning").is_none());
+        assert!(models[1].get("maxTokens").is_none());
+
+        assert_eq!(models[2]["type"], "image");
+        assert_eq!(models[2]["api"], "openai-images");
+        assert_eq!(models[2]["output"], serde_json::json!(["image"]));
+        assert!(models[2].get("reasoning").is_none());
+        assert!(models[2].get("contextWindow").is_none());
+        assert!(models[2].get("maxTokens").is_none());
 
         let _ = fs::remove_dir_all(&tmp);
     }

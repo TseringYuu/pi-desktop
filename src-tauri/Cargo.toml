@@ -1,11 +1,10 @@
 [package]
 name = "pi-desktop"
-version = "1.10.0"
+version = "1.11.0"
 description = "Unofficial minimalist open-source desktop client for Pi Coding Agent"
 authors = ["Tsering Yuu"]
 license = "MIT"
 repository = "https://github.com/TseringYuu/pi-desktop"
-homepage = "https://github.com/TseringYuu/pi-desktop"
 edition = "2021"
 
 [lib]
@@ -23,7 +22,7 @@ tauri-plugin-clipboard-manager = ">=2.2, <2.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "sync", "time"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "system-proxy", "socks", "rustls-tls", "rustls-tls-native-roots"] }
 dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }

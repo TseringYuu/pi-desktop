@@ -249,6 +249,8 @@ export async function loadExtensionModuleFromSource(
   return (await import(/* @vite-ignore */ dataUrl)) as DesktopExtensionModule;
 }
 
+const APPROVED_EXTENSIONS_STORAGE_KEY = "pi_desktop_approved_extensions_v1";
+
 interface ExtensionRuntimeHandle {
   extensionId: string;
   disposers: Array<() => void>;
@@ -259,10 +261,84 @@ interface ExtensionRuntimeHandle {
 
 const activeHandles = new Map<string, ExtensionRuntimeHandle>();
 const lastBundleUpdatedAt = new Map<string, number>();
+const notifiedPendingIds = new Set<string>();
+let approvedIdsCache: Set<string> | null = null;
+let lastAppliedSnapshot: DesktopExtensionsSnapshot | null = null;
 let reloadSeq = 0;
 let contributionSeq = 0;
 let unlistenWatcher: (() => void) | null = null;
 let initialized = false;
+
+function readStoredApprovedIds(): Set<string> | null {
+  if (approvedIdsCache !== null) return approvedIdsCache;
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(APPROVED_EXTENSIONS_STORAGE_KEY);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      approvedIdsCache = new Set(
+        parsed.filter((item): item is string => typeof item === "string" && item.length > 0)
+      );
+      return approvedIdsCache;
+    }
+  } catch {
+    // Fall through to re-seed cleanly
+  }
+  return null;
+}
+
+function writeStoredApprovedIds(ids: Set<string>): void {
+  approvedIdsCache = new Set(ids);
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(
+      APPROVED_EXTENSIONS_STORAGE_KEY,
+      JSON.stringify(Array.from(approvedIdsCache).sort())
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+function ensureApprovedIdsForSnapshot(
+  snapshot: DesktopExtensionsSnapshot,
+  isWatcherEvent: boolean
+): Set<string> {
+  const existing = readStoredApprovedIds();
+  if (existing !== null) {
+    return existing;
+  }
+  // One-time migration on first startup: trust already-enabled extensions on disk
+  // so upgrading users never lose working extensions, while strictly gating any new
+  // extension dropped afterwards (e.g. an Agent writing a temp debug overlay).
+  const seeded = new Set<string>();
+  if (!isWatcherEvent) {
+    for (const bundle of snapshot.extensions) {
+      if (bundle.enabled) {
+        seeded.add(bundle.id);
+      }
+    }
+  }
+  writeStoredApprovedIds(seeded);
+  return seeded;
+}
+
+function markExtensionApproved(id: string): void {
+  const next = new Set(readStoredApprovedIds() ?? []);
+  next.add(id);
+  notifiedPendingIds.delete(id);
+  writeStoredApprovedIds(next);
+}
+
+function unapproveExtensionId(id: string): void {
+  const existing = readStoredApprovedIds();
+  notifiedPendingIds.delete(id);
+  if (!existing || !existing.has(id)) return;
+  const next = new Set(existing);
+  next.delete(id);
+  writeStoredApprovedIds(next);
+}
 
 function formatError(err: unknown): string {
   if (err instanceof Error) return err.message || String(err);
@@ -346,8 +422,9 @@ export interface ExtensionHostStore {
   reload: (opts?: { fromWatcher?: boolean }) => Promise<void>;
   applySnapshot: (
     snapshot: DesktopExtensionsSnapshot,
-    opts?: { notifyInactiveChanges?: boolean }
+    opts?: { notifyInactiveChanges?: boolean; enforceApproval?: boolean }
   ) => Promise<void>;
+  approveExtension: (id: string) => Promise<void>;
   setEnabled: (id: string, enabled: boolean) => Promise<void>;
   setSafeMode: (safeMode: boolean) => Promise<void>;
   remove: (id: string) => Promise<void>;
@@ -662,9 +739,23 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
 
   const applySnapshot = async (
     snapshot: DesktopExtensionsSnapshot,
-    opts?: { notifyInactiveChanges?: boolean }
+    opts?: { notifyInactiveChanges?: boolean; enforceApproval?: boolean }
   ) => {
     const mySeq = ++reloadSeq;
+    lastAppliedSnapshot = snapshot;
+    const enforceApproval = opts?.enforceApproval ?? true;
+    const fromWatcher = Boolean(opts?.notifyInactiveChanges);
+    const approvedIds = enforceApproval
+      ? ensureApprovedIdsForSnapshot(snapshot, fromWatcher)
+      : null;
+
+    const currentIds = new Set(snapshot.extensions.map((b) => b.id));
+    for (const id of Array.from(notifiedPendingIds)) {
+      if (!currentIds.has(id)) {
+        notifiedPendingIds.delete(id);
+      }
+    }
+
     const prevUpdatedAt = new Map(lastBundleUpdatedAt);
     lastBundleUpdatedAt.clear();
     for (const bundle of snapshot.extensions) {
@@ -686,7 +777,10 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
     if (snapshot.safeMode) {
       const records: LoadedExtensionRecord[] = snapshot.extensions.map(
         (bundle) => {
-          if (opts?.notifyInactiveChanges) {
+          const isPending = Boolean(
+            bundle.enabled && approvedIds && !approvedIds.has(bundle.id)
+          );
+          if (fromWatcher) {
             const prev = prevUpdatedAt.get(bundle.id);
             if (prev === undefined || bundle.updatedAt > prev) {
               const store = usePiStore.getState();
@@ -706,7 +800,11 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
               description: bundle.description,
               author: bundle.author ?? undefined,
             },
-            status: bundle.enabled ? "safe-mode" : "disabled",
+            status: !bundle.enabled
+              ? "disabled"
+              : isPending
+              ? "pending"
+              : "safe-mode",
             slots: [],
             commands: [],
           };
@@ -731,7 +829,7 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
       };
 
       if (!bundle.enabled) {
-        if (opts?.notifyInactiveChanges) {
+        if (fromWatcher) {
           const prev = prevUpdatedAt.get(bundle.id);
           if (prev !== undefined && bundle.updatedAt > prev) {
             const store = usePiStore.getState();
@@ -747,6 +845,33 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
           bundle,
           meta: baseMeta,
           status: "disabled",
+          slots: [],
+          commands: [],
+        });
+        continue;
+      }
+
+      if (approvedIds && !approvedIds.has(bundle.id)) {
+        if (fromWatcher && !notifiedPendingIds.has(bundle.id)) {
+          notifiedPendingIds.add(bundle.id);
+          const store = usePiStore.getState();
+          store.pushToast(
+            translate(store.locale, "ext.pendingApprovalToast", {
+              name: baseMeta.name || bundle.id,
+            }),
+            "info",
+            {
+              label: translate(store.locale, "ext.approveEnable"),
+              onClick: () => {
+                void get().approveExtension(bundle.id);
+              },
+            }
+          );
+        }
+        records.push({
+          bundle,
+          meta: baseMeta,
+          status: "pending",
           slots: [],
           commands: [],
         });
@@ -880,28 +1005,51 @@ export const useExtensionHostStore = create<ExtensionHostStore>((set, get) => {
       }
     },
 
+    approveExtension: async (id: string) => {
+      markExtensionApproved(id);
+      if (isTauriRuntime()) {
+        const snap = await backend.setDesktopExtensionEnabled(id, true);
+        await get().applySnapshot(snap, { enforceApproval: true });
+      } else if (lastAppliedSnapshot) {
+        await get().applySnapshot(
+          {
+            ...lastAppliedSnapshot,
+            extensions: lastAppliedSnapshot.extensions.map((b) =>
+              b.id === id ? { ...b, enabled: true } : b
+            ),
+          },
+          { enforceApproval: true }
+        );
+      }
+    },
+
     setEnabled: async (id: string, enabled: boolean) => {
+      if (enabled) {
+        markExtensionApproved(id);
+      }
       if (!isTauriRuntime()) return;
       const snap = await backend.setDesktopExtensionEnabled(id, enabled);
-      await get().applySnapshot(snap);
+      await get().applySnapshot(snap, { enforceApproval: true });
     },
 
     setSafeMode: async (safeMode: boolean) => {
       if (!isTauriRuntime()) return;
       const snap = await backend.setDesktopExtensionsSafeMode(safeMode);
-      await get().applySnapshot(snap);
+      await get().applySnapshot(snap, { enforceApproval: true });
     },
 
     remove: async (id: string) => {
+      unapproveExtensionId(id);
       if (!isTauriRuntime()) return;
       const snap = await backend.deleteDesktopExtension(id);
-      await get().applySnapshot(snap);
+      await get().applySnapshot(snap, { enforceApproval: true });
     },
 
     installSample: async () => {
+      markExtensionApproved("centered-scroll-loader");
       if (!isTauriRuntime()) return;
       const snap = await backend.installSampleDesktopExtension();
-      await get().applySnapshot(snap);
+      await get().applySnapshot(snap, { enforceApproval: true });
     },
 
     recordSlotError: (extensionId, slotName, error) => {
@@ -972,20 +1120,37 @@ if (typeof window !== "undefined") {
 // Test helpers (used by Vitest to verify ESM loading, slots, cleanup, and fault isolation)
 export async function loadExtensionBundlesForTest(
   bundles: DesktopExtensionBundle[],
-  opts?: { safeMode?: boolean }
+  opts?: { safeMode?: boolean; enforceApproval?: boolean; fromWatcher?: boolean }
 ): Promise<void> {
-  await useExtensionHostStore.getState().applySnapshot({
-    sdkVersion: DESKTOP_SDK_VERSION,
-    dirPath: "/tmp/pi-desktop-ext-test",
-    sdkDocPath: "/tmp/pi-desktop-ext-test/SDK.md",
-    skillPath: "/tmp/pi-desktop-ext-test/SKILL.md",
-    safeMode: opts?.safeMode ?? false,
-    extensions: bundles,
-  });
+  await useExtensionHostStore.getState().applySnapshot(
+    {
+      sdkVersion: DESKTOP_SDK_VERSION,
+      dirPath: "/tmp/pi-desktop-ext-test",
+      sdkDocPath: "/tmp/pi-desktop-ext-test/SDK.md",
+      skillPath: "/tmp/pi-desktop-ext-test/SKILL.md",
+      safeMode: opts?.safeMode ?? false,
+      extensions: bundles,
+    },
+    {
+      notifyInactiveChanges: opts?.fromWatcher ?? false,
+      enforceApproval: opts?.enforceApproval ?? false,
+    }
+  );
 }
 
 export function resetExtensionHostForTest(): void {
   reloadSeq += 1;
+  approvedIdsCache = null;
+  lastAppliedSnapshot = null;
+  lastBundleUpdatedAt.clear();
+  notifiedPendingIds.clear();
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.removeItem(APPROVED_EXTENSIONS_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }
   disposeAllHandles();
   useExtensionHostStore.setState({
     safeMode: false,

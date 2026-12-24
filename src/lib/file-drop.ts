@@ -26,10 +26,12 @@ export function isSupportedImagePath(rawPath: string): boolean {
 }
 
 /**
- * Formats a local file or directory path into Pi CLI's canonical `@path` mention syntax.
+ * Formats a local file or directory path into Pi CLI v1.11.0's plain-path insertion syntax (#12758):
+ * - Inserts plain paths WITHOUT adding a synthetic `@` prefix (so Pi 1.11.0 file tools can use paths
+ *   as given and real leading `@` paths such as `@types/global.d.ts` are preserved intact).
  * - Uses workspace-relative path when inside `cwd`, full path otherwise.
  * - Appends trailing `/` for directories (matching Pi CLI autocomplete).
- * - Wraps paths containing spaces/special separators in quotes (`@"..."`).
+ * - Wraps paths containing spaces (including Unicode spaces such as U+3000) or CJK punctuation in `"..."`.
  */
 export function formatPiFileMention(
   rawPath: string,
@@ -46,12 +48,27 @@ export function formatPiFileMention(
   if (options?.isDir && !displayPath.endsWith("/") && !displayPath.endsWith("\\")) {
     displayPath = `${displayPath}/`;
   }
+  // Prefix single-segment relative directories (`docs/` -> `./docs/`) so they remain
+  // unambiguous plain paths distinct from short prose ending with `/` (e.g. `刷/`).
+  if (
+    options?.isDir &&
+    displayPath.endsWith("/") &&
+    !displayPath.startsWith("/") &&
+    !displayPath.startsWith("./") &&
+    !displayPath.startsWith("../") &&
+    !displayPath.startsWith("~/") &&
+    !/^[a-zA-Z]:[\\/]/.test(displayPath) &&
+    !displayPath.slice(0, -1).includes("/") &&
+    !displayPath.slice(0, -1).includes("\\")
+  ) {
+    displayPath = `./${displayPath}`;
+  }
 
   if (NEEDS_QUOTES_RE.test(displayPath)) {
     const escaped = displayPath.replace(/"/g, '\\"');
-    return `@"${escaped}"`;
+    return `"${escaped}"`;
   }
-  return `@${displayPath}`;
+  return displayPath;
 }
 
 /**

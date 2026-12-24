@@ -525,7 +525,7 @@ const hasLocalPiCli =
 
 describe("Live headless Pi RPC integration", () => {
   it.skipIf(!hasLocalPiCli)(
-    "speaks Pi RPC v1.10.0 protocol with bridge extension loaded",
+    "speaks Pi RPC v1.11.0 protocol with bridge extension loaded",
     async () => {
       const bridgePath = path.resolve(
         process.cwd(),
@@ -598,7 +598,7 @@ describe("Live headless Pi RPC integration", () => {
         send({ id: "t7", type: "get_entries" });
       });
 
-      expect(PI_COMPAT_VERSION).toBe("1.10.0");
+      expect(PI_COMPAT_VERSION).toBe("1.11.0");
       const byId = new Map(
         records
           .filter((r) => r.type === "response" && typeof r.id === "string")

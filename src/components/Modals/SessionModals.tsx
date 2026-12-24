@@ -3,7 +3,11 @@ import { ArrowDown, ArrowUp, Check, FolderOpen, RefreshCw, Search, Shield, Shiel
 import { usePiStore } from "../../store/usePiStore";
 import { PI_DEFAULT_HOTKEYS } from "../../protocol/pi-cli-commands";
 import { PI_COMPAT_VERSION } from "../../protocol/pi-rpc";
-import { backend } from "../../lib/tauri";
+import { backend, type SessionSummary } from "../../lib/tauri";
+import {
+  isSessionRuntimeBusy,
+  matchesSessionIdentity,
+} from "../../lib/session-runtime";
 import {
   formatKeyChordDisplay,
   hasCustomBinding,
@@ -18,6 +22,7 @@ import {
 import { renderMarkdown } from "../../lib/markdown";
 import { rankAndFilterModels } from "../../lib/model-search";
 import { ModalShell } from "./ModalShell";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useI18n, type MessageKey } from "../../i18n";
 import { Checkbox } from "../ui/FormControls";
 
@@ -384,12 +389,57 @@ export const ScopedModelsModal: React.FC<{ onClose: () => void }> = ({ onClose }
 export const ResumeModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { t, locale } = useI18n();
   const sessions = usePiStore((s) => s.sessions);
+  const sessionState = usePiStore((s) => s.sessionState);
+  const processInfo = usePiStore((s) => s.processInfo);
+  const streamingAssistant = usePiStore((s) => s.streamingAssistant);
+  const activeTools = usePiStore((s) => s.activeTools);
+  const liveBash = usePiStore((s) => s.liveBash);
+  const retryNotice = usePiStore((s) => s.retryNotice);
+  const compactionReason = usePiStore((s) => s.compactionReason);
+  const backgroundSessions = usePiStore((s) => s.backgroundSessions);
   const openSession = usePiStore((s) => s.openSession);
   const deleteSession = usePiStore((s) => s.deleteSession);
   const [query, setQuery] = useState("");
   const [namedOnly, setNamedOnly] = useState(false);
   const [showPaths, setShowPaths] = useState(true);
+  const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
   const [renderedAt] = useState(() => Date.now());
+
+  const isActiveBusy = isSessionRuntimeBusy({
+    sessionState,
+    messages: [],
+    streamingAssistant,
+    activeTools,
+    liveBash,
+    steeringQueue: [],
+    followUpQueue: [],
+    retryNotice,
+    compactionReason,
+  });
+
+  const isSessionRunning = (session: SessionSummary): boolean => {
+    const isActive = matchesSessionIdentity(
+      {
+        sessionId: sessionState?.sessionId,
+        sessionFile: sessionState?.sessionFile,
+        processSessionPath: processInfo?.sessionPath,
+      },
+      session
+    );
+    if (isActive && isActiveBusy) return true;
+    return Object.values(backgroundSessions).some(
+      (bg) =>
+        isSessionRuntimeBusy(bg) &&
+        matchesSessionIdentity(
+          {
+            sessionId: bg.sessionState?.sessionId,
+            sessionFile: bg.sessionState?.sessionFile,
+            processSessionPath: bg.processInfo.sessionPath,
+          },
+          session
+        )
+    );
+  };
 
   const list = sessions.filter((s) => {
     if (namedOnly && !s.name) return false;
@@ -487,10 +537,11 @@ export const ResumeModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void deleteSession(s.path);
+                  setPendingDelete(s);
                 }}
                 className="opacity-0 group-hover:opacity-100 p-1.5 rounded border-none bg-transparent cursor-pointer shrink-0"
                 style={{ color: "var(--text-tertiary)" }}
+                aria-label={t("sidebar.moveToTrash")}
                 title={t("sidebar.moveToTrash")}
               >
                 <Trash2 size={13} />
@@ -499,6 +550,31 @@ export const ResumeModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           ))}
         </div>
       </div>
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title={t("sidebar.deleteSessionTitle")}
+          description={t("sidebar.deleteSessionDesc")}
+          detail={
+            pendingDelete.name ||
+            pendingDelete.firstMessage ||
+            t("sidebar.untitledSession")
+          }
+          detailMono={pendingDelete.cwd ? shortenPath(pendingDelete.cwd) : undefined}
+          warning={
+            isSessionRunning(pendingDelete)
+              ? t("sidebar.deleteSessionRunningWarn")
+              : undefined
+          }
+          confirmLabel={t("sidebar.moveToTrash")}
+          danger
+          onCancel={() => setPendingDelete(null)}
+          onConfirm={async () => {
+            await deleteSession(pendingDelete.path);
+            setPendingDelete(null);
+          }}
+        />
+      )}
     </ModalShell>
   );
 };
@@ -605,7 +681,8 @@ export const HotkeysModal: React.FC<{ onClose: () => void }> = ({ onClose }) => 
   const handleRevealKeybindings = async () => {
     const agentDir = installation?.agentDir;
     if (!agentDir) return;
-    const kbPath = `${agentDir.replace(/\/+$/, "")}/keybindings.json`;
+    const sep = agentDir.includes("\\") ? "\\" : "/";
+    const kbPath = `${agentDir.replace(/[\\/]+$/, "")}${sep}keybindings.json`;
     try {
       await backend.revealInFinder(kbPath);
     } catch {

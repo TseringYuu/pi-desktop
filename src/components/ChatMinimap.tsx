@@ -125,72 +125,87 @@ function computeWidthPct(charLen: number, minPct: number, maxPct: number): numbe
   return Math.round(minPct + norm * (maxPct - minPct));
 }
 
-function buildMinimapEntries(items: TranscriptItem[]): MinimapEntry[] {
-  return items.map((item, index) => {
-    if (item.kind === "assistantTurn") {
-      let toolCount = 0;
-      const allCalls = [];
-      for (const seg of item.segments) {
-        if (seg.kind === "toolGroup") {
-          toolCount += seg.calls.length;
-          allCalls.push(...seg.calls);
-        }
-      }
-      const rawText =
-        item.plainText ||
-        (allCalls.length > 0 ? summarizeToolGroupNames(allCalls) : item.liveStatus ?? "");
-      const charLen = item.plainText.length + toolCount * 40;
-      return {
-        index,
-        key: item.key,
-        role: "assistant",
-        widthPct: computeWidthPct(charLen, 22, 86),
-        preview: extractFirstLines(rawText),
-        toolCount,
-      };
-    }
+// Reuse computed minimap entries across streaming ticks whenever historical
+// TranscriptItem references are preserved (O(1) work per streaming frame).
+const minimapEntryCache = new WeakMap<
+  TranscriptItem,
+  Omit<MinimapEntry, "index">
+>();
 
+function computeMinimapEntryBase(
+  item: TranscriptItem
+): Omit<MinimapEntry, "index"> {
+  const cached = minimapEntryCache.get(item);
+  if (cached) return cached;
+
+  let computed: Omit<MinimapEntry, "index">;
+  if (item.kind === "assistantTurn") {
+    let toolCount = 0;
+    const allCalls = [];
+    for (const seg of item.segments) {
+      if (seg.kind === "toolGroup") {
+        toolCount += seg.calls.length;
+        allCalls.push(...seg.calls);
+      }
+    }
+    const rawText =
+      item.plainText ||
+      (allCalls.length > 0 ? summarizeToolGroupNames(allCalls) : item.liveStatus ?? "");
+    const charLen = item.plainText.length + toolCount * 40;
+    computed = {
+      key: item.key,
+      role: "assistant",
+      widthPct: computeWidthPct(charLen, 22, 86),
+      preview: extractFirstLines(rawText),
+      toolCount,
+    };
+  } else {
     const msg = item.message;
     if (msg.role === "user") {
       const text = extractUserPlainText(msg as UserMessage).trim();
-      return {
-        index,
+      computed = {
         key: item.key,
         role: "user",
         widthPct: computeWidthPct(text.length, 16, 62),
         preview: extractFirstLines(text),
         toolCount: 0,
       };
-    }
-
-    if (msg.role === "bashExecution") {
+    } else if (msg.role === "bashExecution") {
       const bm = msg as BashExecutionMessage;
       const text = `! ${bm.command}`;
-      return {
-        index,
+      computed = {
         key: item.key,
         role: "other",
         widthPct: computeWidthPct(text.length, 28, 72),
         preview: extractFirstLines(text),
         toolCount: 0,
       };
+    } else {
+      const isCompaction = msg.role === "compactionSummary";
+      const summaryText = isCompaction
+        ? (msg as CompactionSummaryMessage).summary
+        : msg.role === "branchSummary"
+        ? (msg as BranchSummaryMessage).summary
+        : "";
+      computed = {
+        key: item.key,
+        role: isCompaction ? "compaction" : "other",
+        widthPct: isCompaction ? 46 : 40,
+        preview: extractFirstLines(summaryText || msg.role),
+        toolCount: 0,
+      };
     }
+  }
 
-    const isCompaction = msg.role === "compactionSummary";
-    const summaryText = isCompaction
-      ? (msg as CompactionSummaryMessage).summary
-      : msg.role === "branchSummary"
-      ? (msg as BranchSummaryMessage).summary
-      : "";
-    return {
-      index,
-      key: item.key,
-      role: isCompaction ? "compaction" : "other",
-      widthPct: isCompaction ? 46 : 40,
-      preview: extractFirstLines(summaryText || msg.role),
-      toolCount: 0,
-    };
-  });
+  minimapEntryCache.set(item, computed);
+  return computed;
+}
+
+function buildMinimapEntries(items: TranscriptItem[]): MinimapEntry[] {
+  return items.map((item, index) => ({
+    index,
+    ...computeMinimapEntryBase(item),
+  }));
 }
 
 /**

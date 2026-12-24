@@ -117,7 +117,7 @@ export const ExtensionUIDialog: React.FC = () => {
       {active && (
         <div
           className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[64px] pb-6"
-          style={{ background: "rgba(0, 0, 0, 0.55)", backdropFilter: "blur(2px)" }}
+          style={{ background: "rgba(0, 0, 0, 0.56)" }}
         >
           <div
             className="w-full max-w-[480px] max-h-[calc(100vh-88px)] flex flex-col rounded-2xl overflow-hidden"

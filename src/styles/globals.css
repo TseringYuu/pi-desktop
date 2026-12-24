@@ -339,6 +339,24 @@ a {
   pointer-events: auto;
 }
 
+.pi-workspace-actions {
+  visibility: hidden;
+  pointer-events: none;
+  background: var(--bg-sidebar);
+  box-shadow: -8px 0 8px var(--bg-sidebar);
+}
+
+.pi-workspace-header:hover .pi-workspace-count,
+.pi-workspace-header:focus-within .pi-workspace-count {
+  visibility: hidden;
+}
+
+.pi-workspace-header:hover .pi-workspace-actions,
+.pi-workspace-header:focus-within .pi-workspace-actions {
+  visibility: visible;
+  pointer-events: auto;
+}
+
 .pi-drop-section {
   border-radius: 10px;
   transition: background-color 140ms ease, box-shadow 140ms ease;
@@ -675,6 +693,13 @@ input[type="number"] {
 
 .pi-markdown a:hover {
   text-decoration-color: var(--text-primary);
+}
+
+.pi-markdown-link-url {
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  word-break: break-all;
 }
 
 /* Inline special file/folder blocks inside sent user messages (`@path`) */
@@ -1218,6 +1243,81 @@ input[type="number"] {
   animation: pi-logo-fade-in 520ms ease 900ms both;
 }
 
+/* Animated workspace folder icon in sidebar (synced with 150ms Collapsible curve) */
+.pi-folder-icon .pi-folder-back {
+  transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0.88;
+}
+
+.pi-folder-icon .pi-folder-sheet {
+  transform-box: view-box;
+  opacity: 0;
+  transform: translateY(1.8px);
+  transition:
+    opacity 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pi-folder-icon .pi-folder-flap {
+  transform-box: view-box;
+  transform-origin: 2.6px 13px;
+  transform: scaleY(1) skewX(0deg);
+  transition:
+    transform 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pi-workspace-trigger:hover .pi-folder-icon[data-open="false"] .pi-folder-flap {
+  transform: scaleY(0.93) skewX(-3.5deg);
+}
+
+.pi-folder-icon[data-open="true"] .pi-folder-back {
+  opacity: 0.52;
+}
+
+.pi-folder-icon[data-open="true"] .pi-folder-sheet {
+  opacity: 0.42;
+  transform: translateY(0px);
+}
+
+.pi-folder-icon[data-open="true"] .pi-folder-flap {
+  transform: scaleY(0.75) skewX(-11deg);
+}
+
+/* Instant session-switch skeleton loading stage (45ms delay avoids flashing on sub-50ms switches) */
+@keyframes pi-loading-stage-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes pi-skeleton-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.pi-session-loading-stage {
+  animation: pi-loading-stage-in 160ms ease 45ms both;
+}
+
+.pi-skeleton-bar {
+  background: linear-gradient(
+    90deg,
+    var(--bg-surface) 25%,
+    var(--bg-surface-hover) 50%,
+    var(--bg-surface) 75%
+  );
+  background-size: 220% 100%;
+  animation: pi-skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pi-logo-anim *,
   .pi-boot-splash,
@@ -1225,6 +1325,9 @@ input[type="number"] {
   .pi-text-shimmer,
   .pi-text-shimmer-strong,
   .pi-session-loader rect,
+  .pi-session-loading-stage,
+  .pi-skeleton-bar,
+  .pi-folder-icon *,
   .pi-collapsible,
   .pi-context-menu {
     animation: none !important;

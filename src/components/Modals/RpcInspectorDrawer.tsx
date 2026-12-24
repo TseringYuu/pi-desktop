@@ -1,8 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Copy, Send, Trash2, X } from "lucide-react";
 import { usePiStore } from "../../store/usePiStore";
 import { PI_COMPAT_VERSION } from "../../protocol/pi-rpc";
-import { backend } from "../../lib/tauri";
+import { backend, isTauriRuntime } from "../../lib/tauri";
 import { formatShiftShortcut } from "../../lib/platform";
 import { useI18n } from "../../i18n";
 
@@ -23,6 +23,29 @@ export const RpcInspectorDrawer: React.FC = () => {
 
   const [filter, setFilter] = useState<"all" | "in" | "out" | "stderr">("all");
   const [rawCommand, setRawCommand] = useState('{"type":"get_state"}');
+
+  // Hydrate raw wire logs on demand when opening the inspector and release JS heap when closed
+  useEffect(() => {
+    if (!open) {
+      if (usePiStore.getState().rawLogs.length > 0) {
+        usePiStore.setState({ rawLogs: [] });
+      }
+      return;
+    }
+    if (!isTauriRuntime()) return;
+    let cancelled = false;
+    void backend
+      .rpcGetRawLogs()
+      .then((logs) => {
+        if (!cancelled) {
+          usePiStore.setState({ rawLogs: logs });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   if (!open) return null;
 

@@ -13,7 +13,22 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 
 const MAX_STDERR_LINES: usize = 300;
-const MAX_RAW_LOG_ENTRIES: usize = 500;
+const MAX_RAW_LOG_ENTRIES: usize = 300;
+const MAX_RAW_LOG_PAYLOAD_BYTES: usize = 2048;
+
+/// Bound raw inspector log entries so multi-megabyte `get_entries` payloads and rapid
+/// streaming `message_update` snapshots can never balloon Rust or WebView memory.
+fn truncate_raw_log_payload(raw: &str) -> String {
+    if raw.len() <= MAX_RAW_LOG_PAYLOAD_BYTES {
+        return raw.to_string();
+    }
+    let mut end = MAX_RAW_LOG_PAYLOAD_BYTES;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let omitted = raw.len().saturating_sub(end);
+    format!("{}… [truncated {} bytes]", &raw[..end], omitted)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,8 +129,9 @@ impl RpcManager {
         seq_lock: &Arc<Mutex<u64>>,
         runtime_id: u64,
         direction: &str,
-        payload: String,
+        payload: &str,
     ) {
+        let bounded_payload = truncate_raw_log_payload(payload);
         let mut seq = seq_lock.lock().await;
         *seq += 1;
         let entry = RpcRawLogEntry {
@@ -123,7 +139,7 @@ impl RpcManager {
             runtime_id,
             timestamp_ms: chrono::Utc::now().timestamp_millis(),
             direction: direction.to_string(),
-            payload,
+            payload: bounded_payload,
         };
         drop(seq);
 
@@ -179,7 +195,7 @@ impl RpcManager {
             seq,
             rid,
             "system",
-            format!("Stopped pi --mode rpc (runtime={})", rid),
+            &format!("Stopped pi --mode rpc (runtime={})", rid),
         )
         .await;
     }
@@ -277,7 +293,7 @@ impl RpcManager {
             &self.seq,
             runtime_id,
             "system",
-            format!(
+            &format!(
                 "Started pi --mode rpc (runtime={}, cwd={}, version={})",
                 runtime_id,
                 cwd,
@@ -332,7 +348,7 @@ impl RpcManager {
                             &seq_stdout,
                             runtime_id,
                             "out",
-                            line.clone(),
+                            &line,
                         )
                         .await;
                         let _ = app_stdout
@@ -345,7 +361,7 @@ impl RpcManager {
                             &seq_stdout,
                             runtime_id,
                             "system",
-                            format!("stdout read error: {}", err),
+                            &format!("stdout read error: {}", err),
                         )
                         .await;
                         break;
@@ -412,7 +428,7 @@ impl RpcManager {
                             &seq_stderr,
                             runtime_id,
                             "stderr",
-                            line.clone(),
+                            &line,
                         )
                         .await;
                         let _ = app_stderr.emit("pi://rpc-stderr", line);
@@ -451,15 +467,7 @@ impl RpcManager {
 
         // Normalize to single-line JSON terminated by LF
         let clean = json_line.replace(['\r', '\n'], "");
-        Self::push_raw_log(
-            app,
-            &self.raw_logs,
-            &self.seq,
-            target_id,
-            "in",
-            clean.clone(),
-        )
-        .await;
+        Self::push_raw_log(app, &self.raw_logs, &self.seq, target_id, "in", &clean).await;
 
         let mut map = self.runtimes.lock().await;
         let proc = map
@@ -691,5 +699,17 @@ mod tests {
     fn jsonl_decoder_strips_lf_only() {
         let input = b"{\"ok\":true}\n";
         assert_eq!(decode_jsonl_record(input), "{\"ok\":true}");
+    }
+
+    #[test]
+    fn truncates_oversized_raw_log_payloads_on_utf8_boundaries() {
+        let small = "{\"type\":\"ping\"}";
+        assert_eq!(truncate_raw_log_payload(small), small);
+
+        // Repeat 3-byte CJK chars well past MAX_RAW_LOG_PAYLOAD_BYTES so byte boundary must back off cleanly
+        let huge = "思考过程测试".repeat(500);
+        let bounded = truncate_raw_log_payload(&huge);
+        assert!(bounded.len() < MAX_RAW_LOG_PAYLOAD_BYTES + 64);
+        assert!(bounded.contains("… [truncated "));
     }
 }

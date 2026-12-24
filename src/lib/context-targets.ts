@@ -77,6 +77,8 @@ const KNOWN_FILE_EXTENSIONS = new Set([
   "bash",
   "fish",
   "ps1",
+  "bat",
+  "cmd",
   "sql",
   "graphql",
   "gql",
@@ -98,6 +100,8 @@ const KNOWN_FILE_EXTENSIONS = new Set([
   "gz",
   "dmg",
   "app",
+  "exe",
+  "msi",
 ]);
 
 const KNOWN_EXTENSIONLESS_FILES = new Set([
@@ -165,7 +169,11 @@ export function decodeFileUriPath(raw: string): { path: string; lineSpec?: strin
   } catch {
     // Keep raw path if percent-encoding is malformed
   }
-  if (!rest || !rest.startsWith("/")) return null;
+  // Normalize Windows file URLs (`file:///C:/Users/...` -> `C:/Users/...`)
+  if (/^\/[A-Za-z]:\//.test(rest)) {
+    rest = rest.slice(1);
+  }
+  if (!rest || (!rest.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(rest))) return null;
   return { path: rest, lineSpec };
 }
 
@@ -217,7 +225,8 @@ export function parseMarkdownFileHref(
   }
 
   // Reject any remaining URI scheme (`javascript:`, `data:`, `vbscript:`, `http:`, `https:`, `mailto:`, etc.)
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rest)) {
+  // while preserving Windows drive paths (`C:\...`, `C:/...`).
+  if (!/^[a-zA-Z]:[\\/]/.test(rest) && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rest)) {
     return null;
   }
 
@@ -299,14 +308,19 @@ export function parseFileTarget(
 
   if (!candidate) return null;
 
+  const isWindowsDriveRoot = /^[a-zA-Z]:[\\/]/.test(candidate);
   const isExplicitRoot =
     candidate.startsWith("/") ||
     candidate.startsWith("~/") ||
+    candidate.startsWith("~\\") ||
     candidate.startsWith("./") ||
-    candidate.startsWith("../");
+    candidate.startsWith(".\\") ||
+    candidate.startsWith("../") ||
+    candidate.startsWith("..\\") ||
+    isWindowsDriveRoot;
 
   if (!options?.allowWhitespace && /\s/.test(candidate)) {
-    // Allow spaces inside explicit absolute or `~/` paths (e.g. `/Applications/pi desktop.app`)
+    // Allow spaces inside explicit absolute or `~/` paths (e.g. `/Applications/pi desktop.app`, `C:\Program Files\...`)
     if (!isExplicitRoot) return null;
   }
 
@@ -316,7 +330,13 @@ export function parseFileTarget(
   }
 
   if (isExplicitRoot) {
-    if (candidate === "/" || candidate === "./" || candidate === "../") {
+    if (
+      candidate === "/" ||
+      candidate === "./" ||
+      candidate === "../" ||
+      candidate === ".\\" ||
+      candidate === "..\\"
+    ) {
       return null;
     }
     return {
@@ -326,9 +346,9 @@ export function parseFileTarget(
     };
   }
 
-  // Relative path containing `/` (e.g. `src/components/App.tsx` or `src-tauri/src/`)
-  if (candidate.includes("/")) {
-    const parts = candidate.split("/").filter(Boolean);
+  // Relative path containing `/` or `\` (e.g. `src/components/App.tsx`, `src\App.tsx`, `src-tauri/src/`)
+  if (candidate.includes("/") || candidate.includes("\\")) {
+    const parts = candidate.split(/[\\/]/).filter(Boolean);
     if (parts.length < 2) return null;
     // Reject MIME types like `text/plain`, `application/json`, `image/png`
     if (parts.length === 2 && MIME_PREFIXES.has(parts[0].toLowerCase())) {
@@ -342,8 +362,8 @@ export function parseFileTarget(
     if (trimmed.startsWith("@") && parts.length === 2 && !parts[1].includes(".")) {
       return null;
     }
-    // Must contain only sensible path characters (including Unicode/CJK filenames)
-    if (!/^[\p{L}\p{N}._@\-+/]+$/u.test(candidate)) {
+    // Must contain only sensible path characters (including Unicode/CJK filenames and Windows separators)
+    if (!/^[\p{L}\p{N}._@\-+/\\]+$/u.test(candidate)) {
       return null;
     }
     return {
@@ -453,10 +473,17 @@ export function formatRelativeToWorkspace(
   cwd: string | null | undefined
 ): string | null {
   if (!absPath || !cwd) return null;
-  const normAbs = absPath.replace(/\/+$/, "");
-  const normCwd = cwd.replace(/\/+$/, "");
-  if (!normCwd || normAbs === normCwd) return null;
-  if (normAbs.startsWith(`${normCwd}/`)) {
+  const normAbs = absPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!normCwd) return null;
+  const cmpAbs = /^[A-Za-z]:\//.test(normAbs)
+    ? normAbs[0].toLowerCase() + normAbs.slice(1)
+    : normAbs;
+  const cmpCwd = /^[A-Za-z]:\//.test(normCwd)
+    ? normCwd[0].toLowerCase() + normCwd.slice(1)
+    : normCwd;
+  if (cmpAbs === cmpCwd) return null;
+  if (cmpAbs.startsWith(`${cmpCwd}/`)) {
     return normAbs.slice(normCwd.length + 1);
   }
   return null;

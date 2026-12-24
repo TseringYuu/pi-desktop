@@ -209,7 +209,7 @@ export interface SlotContribution {
 export interface LoadedExtensionRecord {
   bundle: DesktopExtensionBundle;
   meta: DesktopExtensionMeta;
-  status: "active" | "disabled" | "error" | "safe-mode";
+  status: "active" | "disabled" | "pending" | "error" | "safe-mode";
   error?: string;
   slots: DesktopSlotName[];
   commands: string[];

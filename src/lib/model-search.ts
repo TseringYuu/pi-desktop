@@ -1,8 +1,11 @@
 /**
- * Pi 1.9.0-aligned model search, ranking, and label helpers.
+ * Pi 1.11.0-aligned model search, ranking, and label helpers.
  *
- * Mirrors `@earendil-works/pi-coding-agent` (`dist/modes/interactive/model-search.js`):
- *   - Matches across provider, id, name, and Pi 1.9.0 `label` (e.g. "preset", "hf cache", "draft for <preset>").
+ * Mirrors `@earendil-works/pi-coding-agent` (`dist/modes/interactive/model-search.js` + `fuzzyMatch`):
+ *   - Matches across provider, id, name, and `label` (e.g. "preset", "hf cache", "draft for <preset>").
+ *   - Re-anchors fuzzy subsequence search at every occurrence of the leading word/version anchor
+ *     (and tries swapped alpha/digit tokens like `opus56` <-> `56opus`) so `opus55` / `opus56`
+ *     always ranks Claude Opus ahead of `anthropic/claude-sonnet-*`.
  *   - Applies `RANK_SEARCH_PENALTY = 5` per rank step so lower-rank models (loaded / presets)
  *     beat higher-rank entries among near-equal matches while a strictly better text match still wins.
  */
@@ -58,11 +61,42 @@ function isBoundaryChar(ch: string | undefined): boolean {
   return /[\s/_\-.:]/.test(ch);
 }
 
-/**
- * Scores how closely a single lowercase query token matches a lowercase target string.
- * Lower score = better match; `null` = no match.
- */
-function scoreToken(token: string, target: string): number | null {
+function scoreSubsequenceFrom(
+  token: string,
+  target: string,
+  startFrom: number
+): { score: number; firstPos: number } | null {
+  let qi = 0;
+  let prevIdx = -1;
+  let firstPos = -1;
+  let score = 20;
+  for (let ti = startFrom; ti < target.length && qi < token.length; ti++) {
+    if (target[ti] === token[qi]) {
+      if (firstPos === -1) firstPos = ti;
+      const atBoundary = isBoundaryChar(target[ti - 1]);
+      if (prevIdx !== -1) {
+        const gap = ti - prevIdx - 1;
+        score += gap * 1.5;
+      } else {
+        score += ti * 0.02;
+        if (!atBoundary) {
+          score += 5;
+        }
+      }
+      if (!atBoundary && prevIdx !== ti - 1) {
+        score += 3;
+      }
+      prevIdx = ti;
+      qi++;
+    }
+  }
+  if (qi < token.length) {
+    return null;
+  }
+  return { score, firstPos };
+}
+
+function scoreSingleToken(token: string, target: string): number | null {
   if (!token) return 0;
 
   // 1. Contiguous substring match — prefer exact word/segment boundaries & earlier positions
@@ -92,30 +126,51 @@ function scoreToken(token: string, target: string): number | null {
     return bestSubstrScore;
   }
 
-  // 2. Ordered subsequence fuzzy match (penalizing gaps & non-boundary hits)
-  let qi = 0;
-  let prevIdx = -1;
-  let score = 20;
-  for (let ti = 0; ti < target.length && qi < token.length; ti++) {
-    if (target[ti] === token[qi]) {
-      const atBoundary = isBoundaryChar(target[ti - 1]);
-      if (prevIdx !== -1) {
-        const gap = ti - prevIdx - 1;
-        score += gap * 1.5;
-      } else {
-        score += ti * 0.05;
-      }
-      if (!atBoundary && prevIdx !== ti - 1) {
-        score += 3;
-      }
-      prevIdx = ti;
-      qi++;
-    }
-  }
-  if (qi < token.length) {
+  // 2. Anchor-aware ordered subsequence fuzzy match (Pi 1.11.0 fix for `opus55` / `opus56`):
+  // Try aligning from index 0 AND from every occurrence of the leading word/number anchor
+  // so `o` in `anthropic` never shadows the real `opus` boundary later in the string.
+  const firstHit = scoreSubsequenceFrom(token, target, 0);
+  if (!firstHit) {
     return null;
   }
-  return score;
+  let bestScore = firstHit.score;
+  const anchor =
+    token.match(/^(?:[a-z]{2,}|[0-9]{2,})/)?.[0] ?? token;
+  if (anchor.length > 0) {
+    let nextStart = target.indexOf(anchor, firstHit.firstPos + 1);
+    while (nextStart !== -1) {
+      const candidate = scoreSubsequenceFrom(token, target, nextStart);
+      if (!candidate) break;
+      if (candidate.score < bestScore) {
+        bestScore = candidate.score;
+      }
+      nextStart = target.indexOf(anchor, nextStart + 1);
+    }
+  }
+  return bestScore;
+}
+
+/**
+ * Scores how closely a single lowercase query token matches a lowercase target string,
+ * including Pi 1.11.0 swapped alpha+digit matching (`opus56` <-> `56opus`).
+ * Lower score = better match; `null` = no match.
+ */
+function scoreToken(token: string, target: string): number | null {
+  const primary = scoreSingleToken(token, target);
+  const parts =
+    token.match(/^([a-z]+)([0-9]+)$/) ?? token.match(/^([0-9]+)([a-z]+)$/);
+  if (!parts) {
+    return primary;
+  }
+  const swapped = scoreSingleToken(`${parts[2]}${parts[1]}`, target);
+  if (swapped === null) {
+    return primary;
+  }
+  const swappedScore = swapped + 5;
+  if (primary !== null && primary <= swappedScore) {
+    return primary;
+  }
+  return swappedScore;
 }
 
 /**
@@ -138,7 +193,7 @@ export function rankAndFilterModels<T extends Pick<PiModel, "id" | "provider" | 
       .map((entry) => entry.model);
   }
 
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const tokens = trimmed.split(/[\s/]+/).filter(Boolean);
   const scored: { model: T; score: number; index: number }[] = [];
 
   for (let index = 0; index < models.length; index++) {

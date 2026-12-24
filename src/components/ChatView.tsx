@@ -16,7 +16,10 @@ import {
 import { usePiStore } from "../store/usePiStore";
 import type { ToolResultMessage } from "../protocol/pi-rpc";
 import { AssistantTurnView, MessageItem } from "./MessageItem";
-import { buildTranscriptItems } from "../lib/transcript-turns";
+import {
+  applyStreamingToTranscript,
+  buildTranscriptItems,
+} from "../lib/transcript-turns";
 import {
   computeVirtualLayout,
   findVisibleRange,
@@ -70,8 +73,15 @@ export const ChatView: React.FC = () => {
   const messages = usePiStore((s) => s.messages);
   const streamingAssistant = usePiStore((s) => s.streamingAssistant);
   const sessionStreaming = usePiStore((s) => Boolean(s.sessionState?.isStreaming));
+  const sessionCompacting = usePiStore((s) => Boolean(s.sessionState?.isCompacting));
+  const loadingSession = usePiStore((s) => s.loadingSession);
   const sessionKey = usePiStore(
-    (s) => s.sessionState?.sessionId ?? s.sessionState?.sessionFile ?? ""
+    (s) =>
+      s.loadingSession?.id ??
+      s.loadingSession?.path ??
+      s.sessionState?.sessionId ??
+      s.sessionState?.sessionFile ??
+      ""
   );
   const scrollToBottomNonce = usePiStore((s) => s.scrollToBottomNonce);
   const activeTools = usePiStore((s) => s.activeTools);
@@ -113,7 +123,13 @@ export const ChatView: React.FC = () => {
 
   const [autoFollow, setAutoFollow] = useState(true);
   const autoFollowRef = useRef(true);
-  autoFollowRef.current = autoFollow;
+  const prevScrollTopRef = useRef(0);
+  const lastUserUpwardIntentAtRef = useRef(0);
+
+  const setAutoFollowSynced = useCallback((next: boolean) => {
+    autoFollowRef.current = next;
+    setAutoFollow((prev) => (prev === next ? prev : next));
+  }, []);
   const [showMinimap, setShowMinimap] = useState(true);
   const [layoutVersion, setLayoutVersion] = useState(0);
   const [visibleRange, setVisibleRange] = useState<VisibleRange>({
@@ -183,24 +199,39 @@ export const ChatView: React.FC = () => {
     };
   }, [cancelSmoothScrollToBottom]);
 
-  // Allow deliberate manual scrolling to cancel an in-flight smooth scroll-to-bottom immediately
-  // without letting brief residual trackpad inertia from right before the click hijack it.
+  // Immediately yield auto-follow on any deliberate upward scroll gesture so rapid streaming
+  // tokens can never fight the user's trackpad/wheel and cause scroll flicker.
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!isSmoothScrollingToBottomRef.current) return;
-      const elapsed = performance.now() - smoothScrollStartMsRef.current;
-      const strongUpward = e.deltaY <= -12 && elapsed > 80;
-      const deliberateMove = Math.abs(e.deltaY) >= 4 && elapsed > 140;
-      if (strongUpward || deliberateMove) {
-        cancelSmoothScrollToBottom();
+      if (isSmoothScrollingToBottomRef.current) {
+        const elapsed = performance.now() - smoothScrollStartMsRef.current;
+        const strongUpward = e.deltaY <= -12 && elapsed > 80;
+        const deliberateMove = Math.abs(e.deltaY) >= 4 && elapsed > 140;
+        if (strongUpward || deliberateMove) {
+          cancelSmoothScrollToBottom();
+          programmaticScrollUntilRef.current = 0;
+          if (e.deltaY < 0) {
+            lastUserUpwardIntentAtRef.current = performance.now();
+            setAutoFollowSynced(false);
+          }
+        }
+        return;
+      }
+
+      if (e.deltaY < 0 && el.scrollHeight - el.clientHeight > 4) {
+        lastUserUpwardIntentAtRef.current = performance.now();
         programmaticScrollUntilRef.current = 0;
+        if (autoFollowRef.current) {
+          setAutoFollowSynced(false);
+        }
       }
     };
     const onTouchStart = () => {
-      if (!isSmoothScrollingToBottomRef.current) return;
-      cancelSmoothScrollToBottom();
+      if (isSmoothScrollingToBottomRef.current) {
+        cancelSmoothScrollToBottom();
+      }
       programmaticScrollUntilRef.current = 0;
     };
     el.addEventListener("wheel", onWheel, { passive: true });
@@ -209,7 +240,7 @@ export const ChatView: React.FC = () => {
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("touchstart", onTouchStart);
     };
-  }, [cancelSmoothScrollToBottom]);
+  }, [cancelSmoothScrollToBottom, setAutoFollowSynced]);
 
   // Pair toolResult messages by toolCallId for inline rendering
   const toolResultMap = useMemo(() => {
@@ -243,9 +274,20 @@ export const ChatView: React.FC = () => {
     Boolean(compactionReason) ||
     Object.values(activeTools).some((tool) => tool.status === "running");
 
+  const settledTranscriptItems = useMemo(
+    () => buildTranscriptItems(visibleMessages, null, false),
+    [visibleMessages]
+  );
+
   const transcriptItems = useMemo(
-    () => buildTranscriptItems(visibleMessages, streamingAssistant, isAgentBusy),
-    [visibleMessages, streamingAssistant, isAgentBusy]
+    () =>
+      applyStreamingToTranscript(
+        settledTranscriptItems,
+        visibleMessages.length,
+        streamingAssistant,
+        isAgentBusy
+      ),
+    [settledTranscriptItems, visibleMessages.length, streamingAssistant, isAgentBusy]
   );
 
   const isVirtualized = transcriptItems.length > VIRTUALIZE_THRESHOLD;
@@ -260,7 +302,9 @@ export const ChatView: React.FC = () => {
     measuredHeightsRef.current.clear();
     setLayoutVersion((v) => v + 1);
     setVisibleRange({ startIndex: 0, endIndex: -1 });
-  }, [sessionKey]);
+    lastUserUpwardIntentAtRef.current = 0;
+    setAutoFollowSynced(true);
+  }, [sessionKey, setAutoFollowSynced]);
 
   const virtualLayout = useMemo(() => {
     void layoutVersion;
@@ -466,8 +510,8 @@ export const ChatView: React.FC = () => {
       isScrubbingRef.current = false;
 
       if (behavior !== "smooth" || prefersReducedMotion()) {
-        programmaticScrollUntilRef.current = performance.now() + 140;
         el.scrollTop = el.scrollHeight;
+        prevScrollTopRef.current = el.scrollTop;
         syncVisibleRangeNow(true);
         onChatThumbScroll();
         return;
@@ -487,8 +531,8 @@ export const ChatView: React.FC = () => {
       const initialDistance = initialMaxScroll - initialTop;
 
       if (initialDistance <= 2) {
-        programmaticScrollUntilRef.current = performance.now() + 120;
         el.scrollTop = el.scrollHeight;
+        prevScrollTopRef.current = el.scrollTop;
         syncVisibleRangeNow(true);
         onChatThumbScroll();
         return;
@@ -505,6 +549,7 @@ export const ChatView: React.FC = () => {
           return;
         }
         node.scrollTop = node.scrollHeight;
+        prevScrollTopRef.current = node.scrollTop;
         syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX);
         isScrollingRef.current = false;
         flushIdleMeasurements();
@@ -516,6 +561,7 @@ export const ChatView: React.FC = () => {
           if (!cur || !autoFollowRef.current || !isSmoothScrollingToBottomRef.current) return;
           programmaticScrollUntilRef.current = performance.now() + 120;
           cur.scrollTop = cur.scrollHeight;
+          prevScrollTopRef.current = cur.scrollTop;
           onChatThumbScroll();
         };
 
@@ -550,6 +596,7 @@ export const ChatView: React.FC = () => {
           }
 
           node.scrollTop = Math.round(fromTop + (liveMaxScroll - fromTop) * eased);
+          prevScrollTopRef.current = node.scrollTop;
           onChatThumbScroll();
           smoothScrollRafRef.current = requestAnimationFrame(step);
         };
@@ -595,18 +642,24 @@ export const ChatView: React.FC = () => {
   // Always re-enable auto-follow & scroll to bottom immediately when user sends a message or runs !bash
   useEffect(() => {
     if (scrollToBottomNonce === 0) return;
-    setAutoFollow(true);
+    lastUserUpwardIntentAtRef.current = 0;
+    setAutoFollowSynced(true);
     snapToBottom("auto");
-    const rafId = requestAnimationFrame(() => snapToBottom("auto"));
+    const rafId = requestAnimationFrame(() => {
+      if (autoFollowRef.current) snapToBottom("auto");
+    });
     return () => cancelAnimationFrame(rafId);
-  }, [scrollToBottomNonce, snapToBottom]);
+  }, [scrollToBottomNonce, setAutoFollowSynced, snapToBottom]);
 
   // Reset to bottom when switching to another session
   useEffect(() => {
-    setAutoFollow(true);
-    const rafId = requestAnimationFrame(() => snapToBottom("auto"));
+    lastUserUpwardIntentAtRef.current = 0;
+    setAutoFollowSynced(true);
+    const rafId = requestAnimationFrame(() => {
+      if (autoFollowRef.current) snapToBottom("auto");
+    });
     return () => cancelAnimationFrame(rafId);
-  }, [sessionKey, snapToBottom]);
+  }, [sessionKey, setAutoFollowSynced, snapToBottom]);
 
   // Also force-follow whenever a new user message is appended (e.g. echoed from RPC or extension)
   useEffect(() => {
@@ -615,13 +668,16 @@ export const ChatView: React.FC = () => {
     if (messages.length > prevCount) {
       const lastMsg = messages[messages.length - 1];
       if (lastMsg?.role === "user") {
-        setAutoFollow(true);
+        lastUserUpwardIntentAtRef.current = 0;
+        setAutoFollowSynced(true);
         snapToBottom("auto");
-        const rafId = requestAnimationFrame(() => snapToBottom("auto"));
+        const rafId = requestAnimationFrame(() => {
+          if (autoFollowRef.current) snapToBottom("auto");
+        });
         return () => cancelAnimationFrame(rafId);
       }
     }
-  }, [messages, snapToBottom]);
+  }, [messages, setAutoFollowSynced, snapToBottom]);
 
   // Auto-scroll ONLY when new content arrives while already following bottom.
   // Deliberately excludes `autoFollow` and `layoutVersion` so scrolling near the bottom
@@ -630,7 +686,11 @@ export const ChatView: React.FC = () => {
     if (!autoFollowRef.current || isSmoothScrollingToBottomRef.current) return;
     snapToBottom("auto");
     const rafId = requestAnimationFrame(() => {
-      if (autoFollowRef.current && !isSmoothScrollingToBottomRef.current) {
+      if (
+        autoFollowRef.current &&
+        !isSmoothScrollingToBottomRef.current &&
+        performance.now() - lastUserUpwardIntentAtRef.current > 150
+      ) {
         snapToBottom("auto");
       }
     });
@@ -649,12 +709,43 @@ export const ChatView: React.FC = () => {
   const handleScroll = () => {
     // During active minimap scrubbing, handleMinimapScrub drives scrollTop & virtual range directly.
     if (isScrubbingRef.current) return;
+    const elNow = scrollRef.current;
+    if (!elNow) return;
+
     isScrollingRef.current = true;
     onChatThumbScroll();
 
     // While our deterministic smooth scroll-to-bottom is driving scrollTop, skip idle
     // measurement and mid-flight re-windowing so we never thrash the virtualized DOM.
-    if (isSmoothScrollingToBottomRef.current) return;
+    if (isSmoothScrollingToBottomRef.current) {
+      prevScrollTopRef.current = elNow.scrollTop;
+      return;
+    }
+
+    const currentTop = elNow.scrollTop;
+    const prevTop = prevScrollTopRef.current;
+    const distFromBottomNow = elNow.scrollHeight - currentTop - elNow.clientHeight;
+    const movedUp = currentTop < prevTop - 0.5;
+    const movedDown = currentTop > prevTop + 0.5;
+    prevScrollTopRef.current = currentTop;
+
+    const now = performance.now();
+    // Any genuine upward movement away from bottom immediately disengages auto-follow
+    // (never blocked by streaming timers; works for scrollbar drag, wheel, and keyboard).
+    if (movedUp && distFromBottomNow > 2) {
+      lastUserUpwardIntentAtRef.current = now;
+      if (autoFollowRef.current) {
+        setAutoFollowSynced(false);
+      }
+    } else if (
+      !autoFollowRef.current &&
+      movedDown &&
+      distFromBottomNow <= 8 &&
+      now >= programmaticScrollUntilRef.current &&
+      now - lastUserUpwardIntentAtRef.current > 200
+    ) {
+      setAutoFollowSynced(true);
+    }
 
     scheduleIdleMeasurement();
 
@@ -663,24 +754,16 @@ export const ChatView: React.FC = () => {
         scrollRafRef.current = null;
         const el = scrollRef.current;
         if (!el || isScrubbingRef.current || isSmoothScrollingToBottomRef.current) return;
-
-        if (performance.now() >= programmaticScrollUntilRef.current) {
-          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          const nearBottom = distFromBottom < 24;
-          if (nearBottom !== autoFollowRef.current) {
-            setAutoFollow(nearBottom);
-          }
-        }
         syncVisibleRangeNow(false, VIRTUAL_OVERSCAN_PX);
       });
     }
   };
 
   const scrollToBottom = useCallback(() => {
-    autoFollowRef.current = true;
-    setAutoFollow(true);
+    lastUserUpwardIntentAtRef.current = 0;
+    setAutoFollowSynced(true);
     snapToBottom("smooth");
-  }, [snapToBottom]);
+  }, [setAutoFollowSynced, snapToBottom]);
 
   const handleMinimapJump = useCallback(
     (index: number) => {
@@ -688,7 +771,7 @@ export const ChatView: React.FC = () => {
       const el = scrollRef.current;
       const items = transcriptItemsRef.current;
       if (!el || index < 0 || index >= items.length) return;
-      setAutoFollow(false);
+      setAutoFollowSynced(false);
       programmaticScrollUntilRef.current = performance.now() + 260;
 
       const mountedEl = mountedRowsRef.current.get(items[index].key);
@@ -698,10 +781,11 @@ export const ChatView: React.FC = () => {
         const targetTop = Math.max(0, (virtualLayoutRef.current.offsets[index] ?? 0) + 12);
         el.scrollTop = targetTop;
       }
+      prevScrollTopRef.current = el.scrollTop;
       syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX);
       scheduleIdleMeasurement();
     },
-    [cancelSmoothScrollToBottom, syncVisibleRangeNow, scheduleIdleMeasurement]
+    [cancelSmoothScrollToBottom, setAutoFollowSynced, syncVisibleRangeNow, scheduleIdleMeasurement]
   );
 
   const handleScrubStateChange = useCallback(
@@ -716,7 +800,7 @@ export const ChatView: React.FC = () => {
           idleMeasureTimerRef.current = null;
         }
         if (autoFollowRef.current) {
-          setAutoFollow(false);
+          setAutoFollowSynced(false);
         }
         if (el) {
           scrubMaxScrollRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -724,14 +808,15 @@ export const ChatView: React.FC = () => {
       } else {
         isScrollingRef.current = false;
         if (el) {
+          prevScrollTopRef.current = el.scrollTop;
           const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          setAutoFollow(distFromBottom < 24);
+          setAutoFollowSynced(distFromBottom <= 8);
         }
         syncVisibleRangeNow(true, VIRTUAL_OVERSCAN_PX);
         scheduleIdleMeasurement();
       }
     },
-    [cancelSmoothScrollToBottom, syncVisibleRangeNow, scheduleIdleMeasurement]
+    [cancelSmoothScrollToBottom, setAutoFollowSynced, syncVisibleRangeNow, scheduleIdleMeasurement]
   );
 
   const handleMinimapScrub = useCallback(
@@ -744,6 +829,7 @@ export const ChatView: React.FC = () => {
       const targetTop = Math.round(ratio * maxScroll);
       programmaticScrollUntilRef.current = performance.now() + 260;
       el.scrollTop = targetTop;
+      prevScrollTopRef.current = el.scrollTop;
 
       // For <= 36 items, zero React work is needed at all during scrubbing!
       if (!isVirtualizedRef.current) return;
@@ -773,7 +859,14 @@ export const ChatView: React.FC = () => {
     []
   );
 
-  const isEmpty = transcriptItems.length === 0 && !liveBash && !isAgentBusy;
+  const isCompacting = Boolean(compactionReason || sessionCompacting);
+  const isLoadingSession = Boolean(loadingSession && transcriptItems.length === 0);
+  const isEmpty =
+    !isLoadingSession &&
+    transcriptItems.length === 0 &&
+    !liveBash &&
+    !isAgentBusy &&
+    !isCompacting;
   const lastTranscriptItem =
     transcriptItems.length > 0 ? transcriptItems[transcriptItems.length - 1] : null;
   const hasStreamingTurn = Boolean(
@@ -863,7 +956,39 @@ export const ChatView: React.FC = () => {
               </div>
             )}
 
-            {isEmpty ? (
+            {isLoadingSession ? (
+              <div
+                data-testid="chat-session-loading"
+                aria-busy="true"
+                aria-live="polite"
+                className="pi-session-loading-stage pt-6 pb-8 space-y-6 select-none"
+              >
+                <div className="flex justify-end">
+                  <div className="pi-skeleton-bar h-[36px] w-[42%] max-w-[260px] rounded-2xl" />
+                </div>
+
+                <div className="space-y-2.5 max-w-[86%]">
+                  <div className="pi-skeleton-bar h-[13px] w-[74%] rounded-md" />
+                  <div className="pi-skeleton-bar h-[13px] w-[94%] rounded-md" />
+                  <div className="pi-skeleton-bar h-[13px] w-[58%] rounded-md" />
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <div className="pi-skeleton-bar h-[32px] w-[28%] max-w-[196px] rounded-2xl opacity-70" />
+                </div>
+
+                <div className="space-y-2.5 max-w-[80%] opacity-70">
+                  <div className="pi-skeleton-bar h-[13px] w-[82%] rounded-md" />
+                  <div className="pi-skeleton-bar h-[13px] w-[48%] rounded-md" />
+                </div>
+
+                <div className="pt-2 flex items-center justify-center">
+                  <span className="pi-text-shimmer text-[12px]">
+                    {t("chat.loadingSession")}
+                  </span>
+                </div>
+              </div>
+            ) : isEmpty ? (
               <Slot
                 name="chat.empty"
                 props={{ cwd, connecting }}
@@ -911,6 +1036,7 @@ export const ChatView: React.FC = () => {
                           activeTools={activeTools}
                           toolsExpanded={toolsExpanded}
                           thinkingVisible={thinkingVisible}
+                          isCompacting={isCompacting}
                           nowTick={nowTick}
                           onForkRequest={handleForkRequest}
                         />
@@ -936,7 +1062,7 @@ export const ChatView: React.FC = () => {
                 )}
 
                 {/* Waiting for initial assistant response before first token arrives */}
-                {isAgentBusy && !hasStreamingTurn && (
+                {isAgentBusy && !hasStreamingTurn && !isCompacting && (
                   <Slot
                     name="chat.turnLoading"
                     props={{
@@ -992,18 +1118,17 @@ export const ChatView: React.FC = () => {
                   </div>
                 )}
 
-                {/* Compaction progress banner */}
-                {compactionReason && (
+                {/* Compaction progress indicator (frameless minimalist shimmer line) */}
+                {isCompacting && (
                   <div
-                    className="my-3 inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-[12px]"
-                    style={{
-                      background: "var(--bg-surface)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
+                    className="py-2.5"
+                    data-testid="compacting-indicator"
                   >
-                    <span className="pi-text-shimmer">
-                      {t("chat.compacting", { reason: compactionReason })}
-                    </span>
+                    <div className="h-[24px] flex items-center text-[12px] select-none">
+                      <span className="pi-text-shimmer">
+                        {t("chat.compacting", { reason: compactionReason ?? "" })}
+                      </span>
+                    </div>
                   </div>
                 )}
 
@@ -1039,7 +1164,7 @@ export const ChatView: React.FC = () => {
           </div>
         </div>
         <OverlayScrollbarThumb thumbRef={chatThumbRef} />
-        {showMinimap && !isEmpty && (
+        {showMinimap && !isEmpty && !isLoadingSession && (
           <Slot
             name="chat.minimap"
             props={{
@@ -1065,7 +1190,7 @@ export const ChatView: React.FC = () => {
       </div>
 
       {/* Floating Scroll-to-Bottom Button (customizable via chat.scrollToBottom SDK slot) */}
-      {!isEmpty && (
+      {!isEmpty && !isLoadingSession && (
         <Slot
           name="chat.scrollToBottom"
           props={{

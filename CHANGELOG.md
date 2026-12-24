@@ -2,6 +2,23 @@
 
 All notable changes to `pi desktop` are documented in this file.
 
+## [1.11.0] — 2026-12-22 (Pi CLI 1.11.0 Compatibility)
+
+### Added
+- **Pi CLI 1.11.0 Exact Compatibility**: Bumped `piCompatVersion` and verified live against `@earendil-works/pi-coding-agent@1.11.0`, including full support for **Claude Opus 5.6 / Sonnet 5.6**, **Gemini Helium** (Google AI Ultra default), and **Radius** account-recommended models & billing notices.
+- **Decision (`classifier`) & Image (`image`) Models in `models.json`**: Custom Providers editor and Rust config writer now support `type: "classifier"` and `type: "image"` model entries with per-model API fields, key models by `(type, id)`, preserve `imageModelOverrides` / `classifierModelOverrides` / `output` / `compat`, and avoid writing invalid chat-only fields onto non-chat models.
+- **`markdown.showLinkUrls` Setting**: Added the native **Show link URLs / 显示链接目标地址** toggle in Settings (synced with `~/.pi/agent/settings.json` and project `.pi/settings.json`), printing target URLs/paths next to clickable Markdown links and rendering unopenable links as plain text.
+- **Workspace Auto-Grouping, Batch Archive & Friendly Quit Flow**: Automatically groups sidebar sessions by workspace sorted by latest message activity (`updatedAt` matching Pi CLI), adds workspace batch archive and single-session delete confirmation dialogs, collapses macOS fullscreen top inset cleanly, prompts before quitting, and automatically reopens the last session on relaunch.
+
+### Changed
+- **Pi 1.11.0 Plain-Path `@` File Insertion & Path Resolution (`#12758`)**: `@` file completion and attached File Blocks now serialize clean plain paths (without adding a synthetic `@` prefix) while preserving real leading `@` paths (`@types/global.d.ts`) and internal Unicode spaces (`会議　メモ.md`); both new plain-path messages and legacy `@`-prefixed session history continue rendering as structured File Blocks.
+- **Anchor-Aware Fuzzy Model Search (`model-search.ts`)**: Aligned fuzzy model ranking with Pi CLI 1.11.0 so queries combining model word and version (`opus55`, `opus56`, `56opus`) accurately prioritize Claude Opus over `anthropic/claude-sonnet-*`.
+- **Quiet Extensions Icon Badge**: Removed the persistent blue status dot on the sidebar Desktop Extensions icon when extensions are running normally, retaining the warning badge only when an extension fails to load.
+- **Desktop Extension Approval Gate**: Newly discovered extensions dropped into `~/.pi/agent/desktop-extensions/` now remain `Pending approval` (never auto-executing UI overlays or styles) until explicitly approved via the notification toast or Extensions Manager (`⌘⇧E`), while pre-existing enabled extensions migrate seamlessly and approved extensions continue hot-reloading.
+
+### Fixed
+- **Instant Optimistic Session Switching & Mid-Stream Thinking Toggle Freeze**: Eliminated 1–2s wait on session switch via optimistic instant selection + loading skeleton, coalesced streaming updates, bounded RPC inspector logs, split settled vs streaming transcript identity, and added multi-source npm registry fallback (`registry.npmjs.org` → `registry.npmmirror.com`) for resilient Pi version checks.
+
 ## [1.10.0] — 2026-12-15 (Pi CLI 1.10.0 Compatibility)
 
 ### Added

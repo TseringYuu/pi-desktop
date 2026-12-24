@@ -8,9 +8,7 @@ import { localizeProviderName, localizeQuotaText } from "../../i18n/runtime-text
 interface ProviderQuotaFooterProps {
   providers: ConfiguredProviderInfo[];
   providersLoading: boolean;
-  activeExtCount: number;
   errorExtCount: number;
-  sdkSafeMode: boolean;
   onRefreshProviders: () => void;
   onOpenModal: (modal: ActiveModal) => void;
 }
@@ -18,9 +16,7 @@ interface ProviderQuotaFooterProps {
 export const ProviderQuotaFooter: React.FC<ProviderQuotaFooterProps> = ({
   providers,
   providersLoading,
-  activeExtCount,
   errorExtCount,
-  sdkSafeMode,
   onRefreshProviders,
   onOpenModal,
 }) => {
@@ -103,15 +99,12 @@ export const ProviderQuotaFooter: React.FC<ProviderQuotaFooterProps> = ({
             aria-label={t("sidebar.extensions")}
           >
             <Puzzle size={11.5} />
-            {(errorExtCount > 0 || (activeExtCount > 0 && !sdkSafeMode)) && (
+            {errorExtCount > 0 && (
               <span
                 aria-hidden="true"
                 className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full"
                 style={{
-                  background:
-                    errorExtCount > 0
-                      ? "var(--status-warn)"
-                      : "var(--session-running-dot)",
+                  background: "var(--status-warn)",
                 }}
               />
             )}

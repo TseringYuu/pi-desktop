@@ -27,17 +27,55 @@ use rpc::{RpcManager, RpcProcessInfo, RpcRawLogEntry};
 use serde_json::Value;
 use sessions::SessionSummary;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use tauri::menu::{
     AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID,
 };
-#[cfg(target_os = "macos")]
-use tauri::Emitter;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     rpc: Arc<RpcManager>,
+    allow_exit: Arc<AtomicBool>,
+    close_guard_ready: Arc<AtomicBool>,
+}
+
+fn request_app_close_confirmation(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit("pi://app-close-requested", ());
+}
+
+#[tauri::command]
+fn set_close_guard_ready(ready: bool, state: State<'_, AppState>) {
+    state.close_guard_ready.store(ready, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn confirm_app_exit(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.allow_exit.store(true, Ordering::SeqCst);
+    // Stop Pi RPC & OAuth child processes cleanly on Tokio before exiting so Windows
+    // never blocks the Win32 UI message loop inside RunEvent::ExitRequested.
+    state.rpc.cancel_oauth_login().await;
+    state.rpc.stop_all(&app).await;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_window_theme(app: AppHandle, theme: String) {
+    if let Some(win) = app.get_webview_window("main") {
+        let target = if theme.eq_ignore_ascii_case("light") {
+            tauri::Theme::Light
+        } else {
+            tauri::Theme::Dark
+        };
+        let _ = win.set_theme(Some(target));
+    }
 }
 
 #[tauri::command]
@@ -611,6 +649,13 @@ fn build_macos_menu(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ..Default::default()
     };
 
+    let quit_item = MenuItem::with_id(
+        app_handle,
+        "app-quit",
+        format!("Quit {}", pkg_info.name),
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
     let undo_item = MenuItem::with_id(app_handle, "edit-undo", "Undo", true, Some("CmdOrCtrl+Z"))?;
     let redo_item = MenuItem::with_id(
         app_handle,
@@ -650,7 +695,7 @@ fn build_macos_menu(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                     &PredefinedMenuItem::hide(app_handle, None)?,
                     &PredefinedMenuItem::hide_others(app_handle, None)?,
                     &PredefinedMenuItem::separator(app_handle)?,
-                    &PredefinedMenuItem::quit(app_handle, None)?,
+                    &quit_item,
                 ],
             )?,
             &Submenu::with_items(
@@ -689,8 +734,44 @@ fn build_macos_menu(app_handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 pub fn run() {
     let rpc_manager = Arc::new(RpcManager::new());
     let rpc_for_exit = rpc_manager.clone();
+    let allow_exit = Arc::new(AtomicBool::new(false));
+    let close_guard_ready = Arc::new(AtomicBool::new(false));
+    let allow_exit_for_window = allow_exit.clone();
+    let close_guard_for_window = close_guard_ready.clone();
+    let allow_exit_for_exit = allow_exit.clone();
+    let close_guard_for_exit = close_guard_ready.clone();
 
     let app = tauri::Builder::default()
+        .on_window_event({
+            let last_fullscreen = Arc::new(AtomicBool::new(false));
+            move |window, event| {
+                if window.label() != "main" {
+                    return;
+                }
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if close_guard_for_window.load(Ordering::SeqCst)
+                        && !allow_exit_for_window.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        request_app_close_confirmation(window.app_handle());
+                    }
+                    return;
+                }
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::Moved(_)
+                        | tauri::WindowEvent::Focused(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                ) {
+                    if let Ok(fs) = window.is_fullscreen() {
+                        if last_fullscreen.swap(fs, Ordering::Relaxed) != fs {
+                            let _ = window.emit("pi://window-fullscreen", fs);
+                        }
+                    }
+                }
+            }
+        })
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
@@ -699,12 +780,29 @@ pub fn run() {
                 }
                 trigger_macos_local_network_permission();
             }
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_theme(Some(tauri::Theme::Dark));
+                }
+            }
             desktop_extensions::spawn_extensions_watcher(app.handle().clone());
             Ok(())
         })
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
             match event.id().as_ref() {
+                "app-quit" => {
+                    let state = app.state::<AppState>();
+                    if state.close_guard_ready.load(Ordering::SeqCst)
+                        && !state.allow_exit.load(Ordering::SeqCst)
+                    {
+                        request_app_close_confirmation(app);
+                    } else {
+                        state.allow_exit.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                }
                 "edit-undo" => {
                     let _ = app.emit("pi://edit-undo", ());
                 }
@@ -719,8 +817,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(AppState { rpc: rpc_manager })
+        .manage(AppState {
+            rpc: rpc_manager,
+            allow_exit,
+            close_guard_ready,
+        })
         .invoke_handler(tauri::generate_handler![
+            set_close_guard_ready,
+            confirm_app_exit,
+            set_window_theme,
             detect_pi,
             check_pi_update,
             check_desktop_update,
@@ -796,8 +901,16 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Pi Desktop");
 
-    app.run(move |app_handle, event| {
-        if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+    app.run(move |app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none()
+                && close_guard_for_exit.load(Ordering::SeqCst)
+                && !allow_exit_for_exit.load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                request_app_close_confirmation(app_handle);
+                return;
+            }
             let rpc = rpc_for_exit.clone();
             let handle = app_handle.clone();
             tauri::async_runtime::block_on(async move {
@@ -805,5 +918,14 @@ pub fn run() {
                 rpc.stop_all(&handle).await;
             });
         }
+        tauri::RunEvent::Exit => {
+            let rpc = rpc_for_exit.clone();
+            let handle = app_handle.clone();
+            tauri::async_runtime::block_on(async move {
+                rpc.cancel_oauth_login().await;
+                rpc.stop_all(&handle).await;
+            });
+        }
+        _ => {}
     });
 }

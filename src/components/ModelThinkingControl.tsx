@@ -240,16 +240,17 @@ export const ModelThinkingControl: React.FC = () => {
           role="group"
           aria-label={t("thinking.tooltip", { level: t(THINKING_LABEL_KEY[currentLevel]) })}
         >
-          {/* Diffused architectural ambient underglow scaling with active level */}
+          {/* Diffused architectural ambient underglow (pure radial-gradient — avoids WKWebView Metal blur() tile artifact) */}
           {supportsReasoning && previewCount > 1 && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -inset-y-1.5 left-0 rounded-full transition-all duration-200"
+              data-testid="thinking-ambient-glow"
+              className="pointer-events-none absolute left-0 top-1/2 -translate-y-1/2 transition-[width,opacity] duration-200"
               style={{
                 width: `${(previewCount / visualDashCount) * 100}%`,
+                height: "18px",
                 background:
-                  "linear-gradient(90deg, rgba(140, 188, 246, 0.02) 0%, rgba(58, 128, 242, 0.22) 60%, rgba(31, 84, 212, 0.42) 100%)",
-                filter: "blur(7px)",
+                  "radial-gradient(ellipse 68% 60% at 62% 50%, rgba(58, 128, 242, 0.28) 0%, rgba(31, 84, 212, 0.12) 48%, transparent 78%)",
                 opacity: Math.min(1, (previewCount - 1) / Math.max(1, visualDashCount - 1)),
               }}
             />

@@ -56,6 +56,8 @@ import {
   getSessionDraftKeyForPath,
   getSessionDraftKeyForSummary,
   hasAnyDraftState,
+  hasDraftComposerContent,
+  isUnsavedNewSession,
   loadPersistedSessionDrafts,
   NEW_SESSION_DRAFT_KEY,
   recomputeDraftFilesForWorkspace,
@@ -70,8 +72,11 @@ import {
   filterVisibleWorkspaces,
   hasExplicitSavedThemeSetting,
   loadHiddenWorkspaces,
+  loadPersistedLastSession,
+  resolveStartupSessionTarget,
   resolveTheme,
   saveHiddenWorkspaces,
+  savePersistedLastSession,
 } from "./preferences";
 import { createUpdateSlice } from "./slices/updateSlice";
 import { createUiSlice } from "./slices/uiSlice";
@@ -206,15 +211,53 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
   };
 
   const getActiveDraftKey = (s: PiDesktopStore = get()): string =>
-    resolveActiveSessionDraftKey({
+    s.loadingSession
+      ? getSessionDraftKeyForSummary(s.loadingSession)
+      : resolveActiveSessionDraftKey({
+          messagesCount: s.messages.length,
+          hasStreaming: Boolean(s.streamingAssistant || s.sessionState?.isStreaming),
+          hasLiveBash: Boolean(s.liveBash?.running),
+          sessionFile: s.sessionState?.sessionFile,
+          processSessionPath: s.processInfo?.sessionPath,
+          sessionId: s.sessionState?.sessionId,
+          knownSessions: s.sessions,
+        });
+
+  const persistActiveSessionPointer = (s: PiDesktopStore = get()) => {
+    if (s.loadingSession) {
+      savePersistedLastSession({
+        mode: "session",
+        path: s.loadingSession.path,
+        id: s.loadingSession.id,
+        cwd: s.loadingSession.cwd || s.cwd,
+      });
+      return;
+    }
+
+    const sessionFile = s.sessionState?.sessionFile || s.processInfo?.sessionPath;
+    const isNew = isUnsavedNewSession({
       messagesCount: s.messages.length,
       hasStreaming: Boolean(s.streamingAssistant || s.sessionState?.isStreaming),
       hasLiveBash: Boolean(s.liveBash?.running),
-      sessionFile: s.sessionState?.sessionFile,
-      processSessionPath: s.processInfo?.sessionPath,
+      sessionFile,
       sessionId: s.sessionState?.sessionId,
       knownSessions: s.sessions,
     });
+
+    if (!isNew && sessionFile) {
+      savePersistedLastSession({
+        mode: "session",
+        path: sessionFile,
+        id: s.sessionState?.sessionId ?? null,
+        cwd: s.cwd,
+      });
+    } else if (s.initialized) {
+      savePersistedLastSession({
+        mode: "new",
+        cwd: s.cwd || null,
+      });
+    }
+  };
 
   const updateDraftForKey = (
     key: string,
@@ -538,7 +581,62 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     retireTimers.set(runtimeId, timer);
   };
 
+  const pendingStreamUpdates: Array<{ runtimeId: number; event: PiRpcEvent }> = [];
+  let streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushPendingStreamUpdates = () => {
+    if (streamFlushTimer !== null) {
+      clearTimeout(streamFlushTimer);
+      streamFlushTimer = null;
+    }
+    if (pendingStreamUpdates.length === 0) return;
+    const batch = pendingStreamUpdates.splice(0, pendingStreamUpdates.length);
+
+    set((s) => {
+      let nextForeground: SessionRuntimeSlice | null = null;
+      let nextBg: Record<number, BackgroundSessionRuntime> | null = null;
+
+      for (const item of batch) {
+        if (s.activeRuntimeId === item.runtimeId) {
+          const base = nextForeground ?? extractForegroundSlice(s);
+          const res = applyRpcEventToSlice(base, item.event);
+          if (res.changed) nextForeground = res.next;
+        } else {
+          const curBgMap: Record<number, BackgroundSessionRuntime> =
+            nextBg ?? s.backgroundSessions;
+          const bg = curBgMap[item.runtimeId];
+          if (bg) {
+            const res = applyRpcEventToSlice(bg, item.event);
+            if (res.changed) {
+              nextBg = {
+                ...curBgMap,
+                [item.runtimeId]: { ...bg, ...res.next },
+              };
+            }
+          }
+        }
+      }
+
+      if (!nextForeground && !nextBg) return {};
+      return {
+        ...(nextForeground ?? {}),
+        ...(nextBg ? { backgroundSessions: nextBg } : {}),
+      };
+    });
+  };
+
+  const enqueueStreamUpdate = (runtimeId: number, event: PiRpcEvent) => {
+    pendingStreamUpdates.push({ runtimeId, event });
+    if (streamFlushTimer === null) {
+      streamFlushTimer = setTimeout(() => {
+        streamFlushTimer = null;
+        flushPendingStreamUpdates();
+      }, 32);
+    }
+  };
+
   const parkForegroundToBackground = (): number | null => {
+    flushPendingStreamUpdates();
     const s = get();
     const curId = s.activeRuntimeId;
     if (curId === null || !s.processInfo?.running) return null;
@@ -743,6 +841,17 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     // 3. Session Event Stream (routed strictly by runtimeId to foreground or background)
     const event = record as unknown as PiRpcEvent;
+
+    // Coalesce high-frequency streaming deltas (~30fps) so 100+ token/sec bursts never
+    // saturate React/WKWebView layout & GPU compositing, while preserving strict ordering
+    // by flushing immediately before any non-delta lifecycle event.
+    if (event.type === "message_update") {
+      enqueueStreamUpdate(runtimeId, event);
+      return;
+    }
+
+    flushPendingStreamUpdates();
+
     const resultBox: {
       outcome: ApplyRpcEventResult | null;
       target: "foreground" | "background" | "none";
@@ -837,15 +946,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     });
 
     await backend.onRpcRaw((entry) => {
+      // Only mirror bounded inspector previews into Zustand while the developer drawer is open
+      if (!get().rpcInspectorOpen) return;
       set((s) => ({
         rawLogs:
-          s.rawLogs.length >= 500
-            ? [...s.rawLogs.slice(-499), entry]
+          s.rawLogs.length >= 300
+            ? [...s.rawLogs.slice(-299), entry]
             : [...s.rawLogs, entry],
       }));
     });
 
     await backend.onRpcExit((ev) => {
+      flushPendingStreamUpdates();
       const { runtimeId, code } = ev;
       cancelRetireTimer(runtimeId);
       rejectPendingForRuntime(
@@ -929,6 +1041,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     initialized: false,
     connecting: false,
+    loadingSession: null,
     connectionError: null,
     piMissing: false,
     piInstalling: false,
@@ -1022,40 +1135,72 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       });
     },
 
-    syncSessionFromRpc: async (targetRuntimeId?: number | null) => {
+    syncSessionFromRpc: async (
+      targetRuntimeId?: number | null,
+      options?: { expectedNav?: number; skipStaticCatalog?: boolean }
+    ) => {
       const rid = targetRuntimeId ?? get().activeRuntimeId;
       if (rid === null) return;
+      const expectedNav = options?.expectedNav;
+      const stateSnap = get();
+      const isForegroundTarget = stateSnap.activeRuntimeId === rid;
+      const skipCatalog =
+        Boolean(options?.skipStaticCatalog) &&
+        isForegroundTarget &&
+        stateSnap.availableModels.length > 0;
+      const targetBridgeLoaded = isForegroundTarget
+        ? Boolean(stateSnap.processInfo?.bridgeLoaded)
+        : Boolean(stateSnap.backgroundSessions[rid]?.processInfo?.bridgeLoaded);
+
       const { sendRpc } = get();
       try {
         const [
           stateData,
-          msgsData,
           entriesData,
+          fallbackMsgsData,
           levelsData,
           statsData,
           modelsData,
           cmdsData,
         ] = await Promise.all([
           sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid),
-          sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
           sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
             { type: "get_entries" },
             45000,
             rid
           ).catch(() => null),
+          targetBridgeLoaded
+            ? Promise.resolve(null)
+            : sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
           sendRpc<{ levels: ThinkingLevel[] }>(
             { type: "get_available_thinking_levels" },
             45000,
             rid
           ),
           sendRpc<SessionStats>({ type: "get_session_stats" }, 45000, rid),
-          sendRpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
-          sendRpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
+          skipCatalog
+            ? Promise.resolve(null)
+            : sendRpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
+          skipCatalog
+            ? Promise.resolve(null)
+            : sendRpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
         ]);
 
-        const visibleCommands = (cmdsData?.commands ?? []).filter(
-          (c) => !c.name.startsWith("pi-desktop:")
-        );
+        if (expectedNav !== undefined && expectedNav !== navSeq) return;
+
+        let msgsData = fallbackMsgsData;
+        if (!entriesData && !msgsData) {
+          msgsData = await sendRpc<{ messages: AgentMessage[] }>(
+            { type: "get_messages" },
+            45000,
+            rid
+          ).catch(() => null);
+          if (expectedNav !== undefined && expectedNav !== navSeq) return;
+        }
+
+        const visibleCommands = cmdsData
+          ? (cmdsData.commands ?? []).filter((c) => !c.name.startsWith("pi-desktop:"))
+          : null;
         const contextMessages = (msgsData?.messages ?? []).filter(
           (m) => m.role !== "system"
         );
@@ -1065,13 +1210,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
               entriesData.leafId ?? null
             )
           : [];
-        const filteredMessages =
-          entryMessages.length > 0 ? entryMessages : contextMessages;
+        const filteredMessages = entriesData ? entryMessages : contextMessages;
         const resolvedLevels = levelsData?.levels?.length
           ? levelsData.levels
           : (["off"] as ThinkingLevel[]);
 
         set((s) => {
+          if (expectedNav !== undefined && expectedNav !== navSeq) return {};
           if (s.activeRuntimeId === rid) {
             const isLiveMidTurn =
               Boolean(s.sessionState?.isStreaming) ||
@@ -1089,8 +1234,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
               messages: nextMessages,
               availableThinkingLevels: resolvedLevels,
               sessionStats: statsData,
-              availableModels: modelsData?.models ?? [],
-              dynamicCommands: visibleCommands,
+              availableModels: modelsData
+                ? modelsData.models ?? []
+                : s.availableModels,
+              dynamicCommands: visibleCommands ?? s.dynamicCommands,
             };
           }
           const bg = s.backgroundSessions[rid];
@@ -1108,16 +1255,37 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
                   messages: isSessionRuntimeBusy(bg) ? bg.messages : filteredMessages,
                   availableThinkingLevels: resolvedLevels,
                   sessionStats: statsData,
-                  availableModels: modelsData?.models ?? [],
-                  dynamicCommands: visibleCommands,
+                  availableModels: modelsData
+                    ? modelsData.models ?? []
+                    : bg.availableModels,
+                  dynamicCommands: visibleCommands ?? bg.dynamicCommands,
                 },
               },
             };
           }
           return {};
         });
+
+        const afterSync = get();
+        if (
+          afterSync.activeRuntimeId === rid &&
+          (expectedNav === undefined || expectedNav === navSeq) &&
+          stateData.sessionFile &&
+          (filteredMessages.length > 0 ||
+            afterSync.sessions.some((s) => s.path === stateData.sessionFile))
+        ) {
+          savePersistedLastSession({
+            mode: "session",
+            path: stateData.sessionFile,
+            id: stateData.sessionId ?? null,
+            cwd: afterSync.cwd,
+          });
+        }
       } catch (err) {
-        if (get().activeRuntimeId === rid) {
+        if (
+          get().activeRuntimeId === rid &&
+          (expectedNav === undefined || expectedNav === navSeq)
+        ) {
           pushToast(
             `Failed syncing Pi state: ${err instanceof Error ? err.message : String(err)}`,
             "error"
@@ -1179,6 +1347,11 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const hideThinking = Boolean(
           bundle.project.hideThinkingBlock ?? bundle.user.hideThinkingBlock ?? false
         );
+        const projectMd = bundle.project.markdown as { showLinkUrls?: boolean } | undefined;
+        const userMd = bundle.user.markdown as { showLinkUrls?: boolean } | undefined;
+        const showLinkUrls = Boolean(
+          projectMd?.showLinkUrls ?? userMd?.showLinkUrls ?? false
+        );
         const retryObj = (bundle.project.retry ?? bundle.user.retry) as
           | { enabled?: boolean }
           | undefined;
@@ -1189,6 +1362,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           themeSetting: nextThemeSetting,
           theme: resolved,
           thinkingVisible: !hideThinking,
+          showLinkUrls,
           autoRetryEnabled: autoRetry,
         });
       } catch {
@@ -1260,9 +1434,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           throw detectErr;
         }
 
-        const [defaultCwd, workspaces] = await Promise.all([
+        const [defaultCwd, workspaces, allSessions] = await Promise.all([
           backend.getDefaultWorkspace(),
           backend.listKnownWorkspaces(),
+          backend.listSessions(null).catch(() => [] as SessionSummary[]),
         ]);
 
         const savedCwd =
@@ -1273,17 +1448,35 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const visibleWorkspaces = filterVisibleWorkspaces(workspaces, hidden);
         const persistedNewDraft = get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null;
         const fallbackCwd = savedCwd || visibleWorkspaces[0] || defaultCwd;
-        let startCwd = persistedNewDraft?.cwd || fallbackCwd;
+        const savedStartupTarget = loadPersistedLastSession();
+        const resolvedStartup = resolveStartupSessionTarget({
+          savedTarget: savedStartupTarget,
+          allSessions,
+          hasNewSessionDraft: hasDraftComposerContent(persistedNewDraft),
+          newSessionDraftCwd: persistedNewDraft?.cwd,
+          savedCwd,
+          visibleWorkspaces,
+          defaultCwd,
+        });
+
+        let startCwd = resolvedStartup.cwd;
+        let startupSession = resolvedStartup.session;
 
         set({
           installation: install,
+          sessions: allSessions,
           cwd: startCwd,
+          loadingSession: startupSession,
           knownWorkspaces: filterVisibleWorkspaces(workspaces, hidden, startCwd),
         });
 
-        if (persistedNewDraft) {
-          restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd });
-        }
+        const initialDraft = startupSession
+          ? restoreComposerFromDraft(getSessionDraftKeyForSummary(startupSession), {
+              targetCwd: startCwd,
+            })
+          : persistedNewDraft
+          ? restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd })
+          : null;
 
         if (install.version && !install.isExactCompat) {
           const cmp = compareSemver(install.version, PI_COMPAT_VERSION);
@@ -1312,27 +1505,32 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         try {
           proc = await backend.rpcStart({
             cwd: startCwd,
+            sessionPath: startupSession?.path,
             continueRecent: false,
             keepPrevious: false,
           });
         } catch (startErr) {
-          if (startCwd !== fallbackCwd) {
-            // Draft workspace directory may have been deleted; gracefully fall back
+          if (startupSession || startCwd !== fallbackCwd) {
+            // Saved session file or workspace directory may have been removed; gracefully fall back
+            startupSession = null;
             startCwd = fallbackCwd;
             set({
               cwd: startCwd,
+              loadingSession: null,
               knownWorkspaces: filterVisibleWorkspaces(workspaces, hidden, startCwd),
             });
-            updateDraftForKey(
-              NEW_SESSION_DRAFT_KEY,
-              (prev) => ({
-                ...prev,
-                cwd: startCwd,
-                files: recomputeDraftFilesForWorkspace(prev.files, startCwd),
-              }),
-              { immediate: true }
-            );
-            restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd });
+            if (persistedNewDraft) {
+              updateDraftForKey(
+                NEW_SESSION_DRAFT_KEY,
+                (prev) => ({
+                  ...prev,
+                  cwd: startCwd,
+                  files: recomputeDraftFilesForWorkspace(prev.files, startCwd),
+                }),
+                { immediate: true }
+              );
+              restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd: startCwd });
+            }
             proc = await backend.rpcStart({
               cwd: startCwd,
               continueRecent: false,
@@ -1351,20 +1549,20 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         });
 
         const bootNav = navSeq;
-        await Promise.all([
-          get().syncSessionFromRpc(proc.runtimeId),
-          get().refreshSessions(),
-          get().refreshProviders(true),
-        ]);
+        await get().syncSessionFromRpc(proc.runtimeId, { expectedNav: bootNav });
 
-        if (persistedNewDraft) {
-          await applyDraftModelAndThinking(proc.runtimeId, persistedNewDraft, bootNav);
+        if (bootNav === navSeq) {
+          set({ initialized: true, connecting: false, loadingSession: null });
+          persistActiveSessionPointer();
         }
 
-        const rawLogs = await backend.rpcGetRawLogs();
-        set({ rawLogs, initialized: true, connecting: false });
+        if (initialDraft) {
+          await applyDraftModelAndThinking(proc.runtimeId, initialDraft, bootNav);
+        }
 
-        // Non-blocking checks against Pi CLI, Desktop Releases, and live remote model catalog
+        // Non-blocking refreshes against disk sessions, provider quotas, Pi CLI & Desktop Releases
+        void get().refreshSessions();
+        void get().refreshProviders(true);
         void get().checkPiUpdate({ silent: true });
         void get().checkDesktopUpdate({ silent: true });
         void get().refreshAvailableModels({ force: false, silent: true });
@@ -1384,9 +1582,22 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         set({
           initialized: true,
           connecting: false,
+          loadingSession: null,
           connectionError: err instanceof Error ? err.message : String(err),
         });
       }
+    },
+
+    requestAppExit: () => {
+      set({ closeConfirmOpen: true });
+    },
+
+    confirmAppExit: async () => {
+      flushPendingStreamUpdates();
+      saveActiveDraft({ immediate: true });
+      persistActiveSessionPointer();
+      set({ closeConfirmOpen: false });
+      await backend.confirmAppExit();
     },
 
     installPiCli: async () => {
@@ -1521,6 +1732,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
       } else {
         set((s) => ({
+          loadingSession: null,
           activeRuntimeId: null,
           processInfo: null,
           sessionState: null,
@@ -1621,6 +1833,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
       // Already on an active unsaved New Session: preserve its draft & simply focus composer
       if (
+        !current.loadingSession &&
         outgoingKey === NEW_SESSION_DRAFT_KEY &&
         current.processInfo?.running &&
         current.activeRuntimeId !== null &&
@@ -1639,6 +1852,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
       const newDraft = get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null;
       const targetCwd = newDraft?.cwd || current.cwd;
+      savePersistedLastSession({ mode: "new", cwd: targetCwd || null });
       const myNav = ++navSeq;
       const busy = isForegroundBusy();
       const needsRespawn =
@@ -1654,6 +1868,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             parkForegroundToBackground();
           } else {
             set((s) => ({
+              loadingSession: null,
               activeRuntimeId: null,
               processInfo: null,
               sessionState: null,
@@ -1676,6 +1891,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
                   : s.extensionDialogs,
             }));
           }
+          set({ loadingSession: null });
 
           restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd });
           set({ connecting: true, connectionError: null });
@@ -1760,17 +1976,25 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
 
         const rid = current.activeRuntimeId!;
-        const res = await get().sendRpc<{ cancelled: boolean }>(
-          { type: "new_session" },
-          45000,
-          rid
-        );
-        if (myNav !== navSeq) return;
-        if (res?.cancelled) {
-          pushToast(tr("toast.cancelledByExtension"), "info");
-          return;
-        }
-        set({
+        // Switch UI immediately to blank New Session & its saved draft before RPC settles
+        set((s) => ({
+          loadingSession: null,
+          connecting: false,
+          connectionError: null,
+          messages: [],
+          sessionStats: null,
+          sessionState: s.sessionState
+            ? {
+                ...s.sessionState,
+                sessionId: "",
+                sessionFile: undefined,
+                sessionName: undefined,
+                isStreaming: false,
+                isCompacting: false,
+                messageCount: 0,
+              }
+            : null,
+          processInfo: s.processInfo ? { ...s.processInfo, sessionPath: null } : null,
           streamingAssistant: null,
           activeTools: {},
           liveBash: null,
@@ -1780,18 +2004,37 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           compactionReason: null,
           treeData: null,
           forkCandidates: [],
-        });
+        }));
         restoreComposerFromDraft(NEW_SESSION_DRAFT_KEY, { targetCwd });
-        await get().syncSessionFromRpc(rid);
+
+        const res = await get().sendRpc<{ cancelled: boolean }>(
+          { type: "new_session" },
+          45000,
+          rid
+        );
+        if (myNav !== navSeq) return;
+        if (res?.cancelled) {
+          await get().syncSessionFromRpc(rid, { expectedNav: myNav, skipStaticCatalog: true });
+          if (myNav === navSeq) {
+            restoreComposerFromDraft(getActiveDraftKey(), { targetCwd: get().cwd });
+          }
+          pushToast(tr("toast.cancelledByExtension"), "info");
+          return;
+        }
+        await get().syncSessionFromRpc(rid, {
+          expectedNav: myNav,
+          skipStaticCatalog: true,
+        });
+        if (myNav !== navSeq) return;
         await applyDraftModelAndThinking(
           rid,
           get().sessionDrafts[NEW_SESSION_DRAFT_KEY] ?? null,
           myNav
         );
-        await get().refreshSessions();
+        void get().refreshSessions();
       } catch (err) {
         if (myNav === navSeq) {
-          set({ connecting: false });
+          set({ connecting: false, loadingSession: null });
         }
         pushToast(
           `Failed starting new session: ${err instanceof Error ? err.message : String(err)}`,
@@ -1803,6 +2046,20 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     openSession: async (session: SessionSummary) => {
       const current = get();
       if (
+        current.loadingSession &&
+        matchesSessionIdentity(
+          {
+            sessionId: current.loadingSession.id,
+            sessionFile: current.loadingSession.path,
+            processSessionPath: current.loadingSession.path,
+          },
+          session
+        )
+      ) {
+        return;
+      }
+      if (
+        !current.loadingSession &&
         current.activeRuntimeId !== null &&
         current.processInfo?.running &&
         matchesSessionIdentity(
@@ -1841,12 +2098,19 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           if (typeof localStorage !== "undefined" && latestBg.cwd) {
             localStorage.setItem("pi_desktop_last_cwd", latestBg.cwd);
           }
+          savePersistedLastSession({
+            mode: "session",
+            path: session.path,
+            id: session.id,
+            cwd: latestBg.cwd || session.cwd,
+          });
 
           set((s) => {
             const nextBg = { ...s.backgroundSessions };
             delete nextBg[bg.runtimeId];
             return {
               connecting: false,
+              loadingSession: null,
               connectionError: null,
               activeRuntimeId: bg.runtimeId,
               processInfo: focused,
@@ -1888,10 +2152,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
           await get().refreshSettings();
           if (!isForegroundBusy()) {
-            await get().syncSessionFromRpc(bg.runtimeId);
+            await get().syncSessionFromRpc(bg.runtimeId, {
+              expectedNav: myNav,
+              skipStaticCatalog: true,
+            });
             await applyDraftModelAndThinking(bg.runtimeId, targetDraft, myNav);
           }
-          await get().refreshSessions();
+          void get().refreshSessions();
           return;
         } catch {
           // Runtime settled/exited right before focus -> remove stale snapshot & open from disk
@@ -1908,8 +2175,9 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       try {
         const latest = get();
         const stillBusy = isForegroundBusy();
+        const targetCwd = session.cwd || latest.cwd;
 
-        // Fast path: idle foreground in the same cwd -> switch in-place without spawning a new process
+        // Fast path: idle foreground in the same cwd -> switch UI immediately (0ms) and load in background
         if (
           !stillBusy &&
           latest.activeRuntimeId !== null &&
@@ -1917,20 +2185,19 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           (!session.cwd || session.cwd === latest.cwd)
         ) {
           const rid = latest.activeRuntimeId;
-          const res = await get().sendRpc<{ cancelled: boolean }>(
-            {
-              type: "switch_session",
-              sessionPath: session.path,
-            },
-            45000,
-            rid
-          );
-          if (myNav !== navSeq) return;
-          if (res?.cancelled) {
-            pushToast(tr("toast.cancelledByExtension"), "info");
-            return;
-          }
+          savePersistedLastSession({
+            mode: "session",
+            path: session.path,
+            id: session.id,
+            cwd: targetCwd,
+          });
           set({
+            loadingSession: session,
+            connecting: false,
+            connectionError: null,
+            cwd: targetCwd,
+            messages: [],
+            sessionStats: null,
             streamingAssistant: null,
             activeTools: {},
             liveBash: null,
@@ -1942,15 +2209,41 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             forkCandidates: [],
           });
           const targetDraft = restoreComposerFromDraft(targetKey, {
-            targetCwd: session.cwd || latest.cwd,
+            targetCwd,
           });
-          await get().syncSessionFromRpc(rid);
+
+          const res = await get().sendRpc<{ cancelled: boolean }>(
+            {
+              type: "switch_session",
+              sessionPath: session.path,
+            },
+            45000,
+            rid
+          );
+          if (myNav !== navSeq) return;
+          if (res?.cancelled) {
+            set({ loadingSession: null });
+            await get().syncSessionFromRpc(rid, {
+              expectedNav: myNav,
+              skipStaticCatalog: true,
+            });
+            if (myNav === navSeq) {
+              restoreComposerFromDraft(getActiveDraftKey(), { targetCwd: get().cwd });
+            }
+            pushToast(tr("toast.cancelledByExtension"), "info");
+            return;
+          }
+          await get().syncSessionFromRpc(rid, {
+            expectedNav: myNav,
+            skipStaticCatalog: true,
+          });
+          if (myNav !== navSeq) return;
+          set({ loadingSession: null });
           await applyDraftModelAndThinking(rid, targetDraft, myNav);
-          await get().refreshSessions();
+          void get().refreshSessions();
           return;
         }
 
-        const targetCwd = session.cwd || latest.cwd;
         const oldIdleId = stillBusy ? null : latest.activeRuntimeId;
         if (stillBusy) {
           parkForegroundToBackground();
@@ -1979,11 +2272,23 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }));
         }
 
+        // Optimistically switch UI to target session immediately (0ms) with loading state
+        set({
+          loadingSession: session,
+          connecting: true,
+          connectionError: null,
+          cwd: targetCwd,
+        });
         const targetDraft = restoreComposerFromDraft(targetKey, { targetCwd });
-        set({ connecting: true, connectionError: null });
         if (typeof localStorage !== "undefined" && targetCwd) {
           localStorage.setItem("pi_desktop_last_cwd", targetCwd);
         }
+        savePersistedLastSession({
+          mode: "session",
+          path: session.path,
+          id: session.id,
+          cwd: targetCwd,
+        });
 
         const proc = await backend.rpcStart({
           cwd: targetCwd,
@@ -2016,16 +2321,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             ? s.knownWorkspaces
             : [targetCwd, ...s.knownWorkspaces],
         }));
-        await Promise.all([get().refreshSettings(), get().refreshKeybindings()]);
-        await get().syncSessionFromRpc(proc.runtimeId);
+        await Promise.all([
+          get().refreshSettings(),
+          get().refreshKeybindings(),
+          get().syncSessionFromRpc(proc.runtimeId, { expectedNav: myNav }),
+        ]);
+        if (myNav !== navSeq) return;
+        set({ connecting: false, loadingSession: null });
         await applyDraftModelAndThinking(proc.runtimeId, targetDraft, myNav);
-        if (myNav === navSeq) {
-          set({ connecting: false });
-        }
-        await get().refreshSessions();
+        void get().refreshSessions();
       } catch (err) {
         if (myNav === navSeq) {
-          set({ connecting: false });
+          set({ connecting: false, loadingSession: null });
         }
         pushToast(
           `Failed opening session: ${err instanceof Error ? err.message : String(err)}`,
@@ -2048,12 +2355,14 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
 
         const isCurrent =
+          get().loadingSession?.path === sessionPath ||
           get().sessionState?.sessionFile === sessionPath ||
           get().processInfo?.sessionPath === sessionPath;
 
         if (isCurrent) {
           const oldId = get().activeRuntimeId;
           set({
+            loadingSession: null,
             activeRuntimeId: null,
             processInfo: null,
             sessionState: null,
@@ -2075,11 +2384,128 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
         await backend.deleteSession(sessionPath);
         deleteDraftForKey(getSessionDraftKeyForPath(sessionPath), true);
+        const persistedLast = loadPersistedLastSession();
+        if (persistedLast?.mode === "session" && persistedLast.path === sessionPath) {
+          savePersistedLastSession(null);
+        }
         await get().refreshSessions();
         if (isCurrent) {
           await get().startNewSession();
         }
         pushToast(tr("toast.sessionTrashed"), "info");
+      } catch (err) {
+        pushToast(
+          `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+
+    deleteSessions: async (sessionPaths: string[], workspaceLabel?: string) => {
+      const uniquePaths = Array.from(new Set(sessionPaths.filter(Boolean)));
+      if (uniquePaths.length === 0) return;
+      const targetSet = new Set(uniquePaths);
+
+      try {
+        const bgIdsToStop: number[] = [];
+        const nextBg = { ...get().backgroundSessions };
+        let bgChanged = false;
+        for (const [key, bg] of Object.entries(nextBg)) {
+          const bgPath = bg.sessionState?.sessionFile ?? bg.processInfo.sessionPath;
+          if (bgPath && targetSet.has(bgPath)) {
+            cancelRetireTimer(bg.runtimeId);
+            delete nextBg[Number(key)];
+            bgIdsToStop.push(bg.runtimeId);
+            bgChanged = true;
+          }
+        }
+        if (bgChanged) {
+          set({ backgroundSessions: nextBg });
+          await Promise.allSettled(bgIdsToStop.map((id) => backend.rpcStop(id)));
+        }
+
+        const currentLoadingPath = get().loadingSession?.path;
+        const currentSessionFile = get().sessionState?.sessionFile;
+        const currentProcessPath = get().processInfo?.sessionPath;
+        const isCurrent =
+          (!!currentLoadingPath && targetSet.has(currentLoadingPath)) ||
+          (!!currentSessionFile && targetSet.has(currentSessionFile)) ||
+          (!!currentProcessPath && targetSet.has(currentProcessPath));
+
+        if (isCurrent) {
+          const oldId = get().activeRuntimeId;
+          set({
+            loadingSession: null,
+            activeRuntimeId: null,
+            processInfo: null,
+            sessionState: null,
+            messages: [],
+            streamingAssistant: null,
+            activeTools: {},
+            liveBash: null,
+            retryNotice: null,
+            compactionReason: null,
+            composerText: "",
+            composerAttachments: [],
+            composerFiles: [],
+            composerHistory: emptyComposerHistory(),
+          });
+          if (oldId !== null) {
+            await backend.rpcStop(oldId);
+          }
+        }
+
+        let deletedCount = 0;
+        let failedCount = 0;
+        let lastError: unknown = null;
+
+        for (const path of uniquePaths) {
+          try {
+            await backend.deleteSession(path);
+            deleteDraftForKey(getSessionDraftKeyForPath(path), true);
+            deletedCount += 1;
+          } catch (err) {
+            failedCount += 1;
+            lastError = err;
+          }
+        }
+
+        const persistedLast = loadPersistedLastSession();
+        if (persistedLast?.mode === "session" && targetSet.has(persistedLast.path)) {
+          savePersistedLastSession(null);
+        }
+
+        await get().refreshSessions();
+        if (isCurrent) {
+          await get().startNewSession();
+        }
+
+        if (deletedCount > 0 && failedCount === 0) {
+          if (workspaceLabel) {
+            pushToast(
+              tr("toast.workspaceArchived", {
+                workspace: workspaceLabel,
+                count: deletedCount,
+              }),
+              "info"
+            );
+          } else {
+            pushToast(tr("toast.sessionTrashed"), "info");
+          }
+        } else if (deletedCount > 0 && failedCount > 0) {
+          pushToast(
+            tr("toast.workspaceArchivePartial", {
+              deleted: deletedCount,
+              failed: failedCount,
+            }),
+            "error"
+          );
+        } else {
+          pushToast(
+            `Delete failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+            "error"
+          );
+        }
       } catch (err) {
         pushToast(
           `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -2446,6 +2872,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     submitInput: async (overrideText?: string, mode: "default" | "followUp" = "default") => {
       const state = get();
+      // Never submit a prompt into the previous session while an optimistic session switch is in flight
+      if (state.loadingSession) return;
       const isDirectOverride = overrideText !== undefined;
       const raw = overrideText ?? state.composerText;
       const text = raw.trim();
@@ -2661,8 +3089,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             return;
           case "quit":
             clearComposer();
-            await backend.rpcStop();
-            await backend.closeWindow();
+            get().requestAppExit();
             return;
           case "extensions":
           case "ext": {
@@ -3450,10 +3877,16 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         const hideThinking = Boolean(
           bundle.project.hideThinkingBlock ?? bundle.user.hideThinkingBlock ?? false
         );
+        const projectMd = bundle.project.markdown as { showLinkUrls?: boolean } | undefined;
+        const userMd = bundle.user.markdown as { showLinkUrls?: boolean } | undefined;
+        const showLinkUrls = Boolean(
+          projectMd?.showLinkUrls ?? userMd?.showLinkUrls ?? false
+        );
 
         set({
           settings: bundle,
           thinkingVisible: !hideThinking,
+          showLinkUrls,
         });
 
         // Apply live RPC setters immediately for interactive parity

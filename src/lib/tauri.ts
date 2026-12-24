@@ -145,9 +145,12 @@ export interface ConfiguredProviderInfo {
   quota: ProviderQuotaInfo | null;
 }
 
+export type CustomModelType = "chat" | "classifier" | "image";
+
 export interface CustomModelSpec {
   id: string;
   name?: string | null;
+  modelType?: CustomModelType | null;
   api?: string | null;
   reasoning: boolean;
   supportsImage: boolean;
@@ -726,6 +729,40 @@ export const backend = {
     listen<void>("pi://edit-undo", () => cb()),
   onEditRedo: (cb: () => void): Promise<UnlistenFn> =>
     listen<void>("pi://edit-redo", () => cb()),
+  onWindowFullscreen: async (
+    cb: (fullscreen: boolean) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<boolean>("pi://window-fullscreen", (ev) =>
+      cb(Boolean(ev.payload))
+    );
+  },
+  onAppCloseRequested: async (cb: () => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<void>("pi://app-close-requested", () => cb());
+  },
+  setCloseGuardReady: async (ready: boolean): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("set_close_guard_ready", { ready });
+  },
+  confirmAppExit: async (): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("confirm_app_exit");
+  },
+  isWindowFullscreen: async (): Promise<boolean> => {
+    if (!isTauriRuntime()) {
+      return typeof document !== "undefined" && Boolean(document.fullscreenElement);
+    }
+    try {
+      return await getCurrentWindow().isFullscreen();
+    } catch {
+      return false;
+    }
+  },
   onDragDropEvent: async (
     cb: (ev: DragDropEvent) => void
   ): Promise<UnlistenFn> => {
@@ -816,6 +853,15 @@ export const backend = {
       await getCurrentWindow().setTitle(title);
     } catch {
       document.title = title;
+    }
+  },
+
+  setWindowTheme: async (theme: "dark" | "light"): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    try {
+      await invoke<void>("set_window_theme", { theme });
+    } catch {
+      // Non-fatal on platforms without native titlebar theme sync
     }
   },
 

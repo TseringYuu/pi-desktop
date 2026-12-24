@@ -113,6 +113,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
   const compaction = (data.compaction as Record<string, unknown> | undefined) ?? {};
   const retry = (data.retry as Record<string, unknown> | undefined) ?? {};
   const images = (data.images as Record<string, unknown> | undefined) ?? {};
+  const markdown = (data.markdown as Record<string, unknown> | undefined) ?? {};
   const codemode = (data.codemode as Record<string, unknown> | undefined) ?? {};
 
   const patch = (p: Record<string, unknown>) => {
@@ -671,6 +672,13 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             <Switch
               checked={Boolean(data.hideThinkingBlock ?? false)}
               onChange={(v) => patch({ hideThinkingBlock: v })}
+            />
+          </SettingRow>
+
+          <SettingRow label={t("settings.showLinkUrls")} desc={t("settings.showLinkUrlsDesc")}>
+            <Switch
+              checked={Boolean(markdown.showLinkUrls ?? false)}
+              onChange={(v) => patch({ markdown: { showLinkUrls: v } })}
             />
           </SettingRow>
 

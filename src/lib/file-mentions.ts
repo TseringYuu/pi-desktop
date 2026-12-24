@@ -52,47 +52,115 @@ const KNOWN_FILE_EXT_RE =
   /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonl|jsonc|md|mdx|txt|log|csv|tsv|yaml|yml|toml|ini|conf|cfg|env|xml|html|htm|css|scss|sass|less|svg|png|jpg|jpeg|webp|gif|bmp|ico|pdf|doc|docx|xls|xlsx|ppt|pptx|rs|py|pyi|go|java|kt|kts|swift|c|cc|cpp|cxx|h|hpp|cs|rb|php|sh|bash|zsh|fish|ps1|bat|cmd|sql|graphql|gql|proto|tf|tfvars|hcl|vue|svelte|astro|astro|prisma|lock|plist|xcconfig|gradle|cmake|mk|diff|patch|zip|tar|gz|tgz|dmg|pkg|wasm|db|sqlite|sqlite3)$/i;
 
 export const MENTION_BOUNDARY_BEFORE_RE =
-  /(?:^|[\s([{"'`，。、；：？！（）【】《》“”‘’—–-])/;
+  /^[\s([{"'`，。、；：？！（）【】《》“”‘’—–-]$/;
 const TOKEN_STOP_CHAR_RE = /[\s"'`<>()[\]{}，。、；：？！（）【】《》“”‘’…—]/;
 
-/**
- * Attempts to parse a single Pi CLI `@path` or `@"path with spaces"` mention starting
- * strictly at index 0 of `src`. Used by both `findFileMentionsInText` and the Marked
- * inline file-chip tokenizer so recognition rules stay 100% identical.
- */
-export function matchFileMentionAtStart(src: string): ParsedFileMention | null {
-  if (!src || src[0] !== "@") return null;
-  const len = src.length;
+const NON_FILE_IDENTIFIERS = new Set([
+  "console.log",
+  "math.log",
+  "process.env",
+]);
 
-  // 1. Quoted Pi CLI path: `@"path with spaces/file.md"`
-  if (len > 1 && src[1] === '"') {
-    let j = 2;
-    let unescaped = "";
-    let closed = false;
-    while (j < len) {
-      const ch = src[j];
-      if (ch === "\\" && j + 1 < len && src[j + 1] === '"') {
-        unescaped += '"';
-        j += 2;
-        continue;
+function parseQuotedStringAtStart(
+  src: string,
+  quoteOffset: number
+): { end: number; value: string } | null {
+  const len = src.length;
+  if (quoteOffset >= len || src[quoteOffset] !== '"') return null;
+  let j = quoteOffset + 1;
+  let unescaped = "";
+  let closed = false;
+  while (j < len) {
+    const ch = src[j];
+    if (ch === "\\" && j + 1 < len && src[j + 1] === '"') {
+      unescaped += '"';
+      j += 2;
+      continue;
+    }
+    if (ch === '"') {
+      closed = true;
+      j += 1;
+      break;
+    }
+    if (ch === "\n") break;
+    unescaped += ch;
+    j += 1;
+  }
+  if (!closed) return null;
+  const cleanPath = unescaped.trim();
+  if (!cleanPath) return null;
+  return { end: j, value: cleanPath };
+}
+
+/**
+ * Attempts to parse a single Pi CLI file/folder token starting strictly at index 0 of `src`:
+ * - Pi 1.11.0 plain quoted path: `"path with spaces/file.md"`
+ * - Pi 1.11.0 plain unquoted path: `src/App.tsx`, `docs/`, `/tmp/file.pdf`, `~/a.md`
+ * - Legacy Pi <=1.10.0 `@path` / `@"path with spaces"` mentions (backward compatibility)
+ */
+export function matchFileMentionAtStart(
+  src: string,
+  options?: { allowPlain?: boolean }
+): ParsedFileMention | null {
+  if (!src) return null;
+  const len = src.length;
+  const allowPlain = options?.allowPlain ?? false;
+
+  // 1. Legacy `@` mention: `@"path with spaces"` or `@path`
+  if (src[0] === "@") {
+    if (len > 1 && src[1] === '"') {
+      const quoted = parseQuotedStringAtStart(src, 1);
+      if (quoted) {
+        const info = splitPathDisplay(quoted.value);
+        return {
+          start: 0,
+          end: quoted.end,
+          raw: src.slice(0, quoted.end),
+          path: quoted.value,
+          name: info.name,
+          parentDir: info.parentDir,
+          isDir: info.isDir,
+        };
       }
-      if (ch === '"') {
-        closed = true;
-        j += 1;
-        break;
-      }
-      if (ch === "\n") break;
-      unescaped += ch;
+      return null;
+    }
+
+    let j = 1;
+    while (j < len && !TOKEN_STOP_CHAR_RE.test(src[j])) {
       j += 1;
     }
-    if (closed && unescaped.trim().length > 0) {
-      const cleanPath = unescaped.trim();
-      const info = splitPathDisplay(cleanPath);
+    let end = j;
+    while (end > 1 && /[.,;:!?]/.test(src[end - 1])) {
+      end -= 1;
+    }
+    const candidate = src.slice(1, end);
+    if (!isLikelyFileMentionPath(candidate)) {
+      return null;
+    }
+    const info = splitPathDisplay(candidate);
+    return {
+      start: 0,
+      end,
+      raw: src.slice(0, end),
+      path: candidate,
+      name: info.name,
+      parentDir: info.parentDir,
+      isDir: info.isDir,
+    };
+  }
+
+  if (!allowPlain) return null;
+
+  // 2. Pi 1.11.0 plain quoted path: `"docs/design spec.md"` or paths with Unicode spaces (U+3000)
+  if (src[0] === '"') {
+    const quoted = parseQuotedStringAtStart(src, 0);
+    if (quoted && isLikelyPlainFileToken(quoted.value)) {
+      const info = splitPathDisplay(quoted.value);
       return {
         start: 0,
-        end: j,
-        raw: src.slice(0, j),
-        path: cleanPath,
+        end: quoted.end,
+        raw: src.slice(0, quoted.end),
+        path: quoted.value,
         name: info.name,
         parentDir: info.parentDir,
         isDir: info.isDir,
@@ -101,17 +169,21 @@ export function matchFileMentionAtStart(src: string): ParsedFileMention | null {
     return null;
   }
 
-  // 2. Unquoted Pi CLI path: `@src/App.tsx`, `@docs/`, `@/tmp/file.pdf`
-  let j = 1;
+  // 3. Pi 1.11.0 plain unquoted path: `src/App.tsx`, `docs/`, `/tmp/file.pdf`, `~/notes.md`
+  let j = 0;
   while (j < len && !TOKEN_STOP_CHAR_RE.test(src[j])) {
     j += 1;
   }
   let end = j;
-  while (end > 1 && /[.,;:!?]/.test(src[end - 1])) {
+  while (end > 0 && /[.,;:!?]/.test(src[end - 1])) {
     end -= 1;
   }
-  const candidate = src.slice(1, end);
-  if (!isLikelyFileMentionPath(candidate)) {
+  const candidate = src.slice(0, end);
+  if (
+    !candidate ||
+    candidate.includes("@") ||
+    !isLikelyPlainFileToken(candidate)
+  ) {
     return null;
   }
   const info = splitPathDisplay(candidate);
@@ -124,6 +196,62 @@ export function matchFileMentionAtStart(src: string): ParsedFileMention | null {
     parentDir: info.parentDir,
     isDir: info.isDir,
   };
+}
+
+/**
+ * Stricter check for unquoted plain paths (without `@`) so normal user prose
+ * (`刷/`, `/cdn`, `刷新/cdn`, `2026/12/22`, `红/绿/蓝`), URLs, and code identifiers
+ * (`console.log`) are never mistaken for file or folder blocks.
+ */
+function isLikelyPlainFileToken(candidate: string): boolean {
+  if (!candidate || candidate.length > 512) return false;
+  if (/^(?:https?:|ftp:|mailto:|data:|javascript:|www\.)/i.test(candidate)) {
+    return false;
+  }
+  if (NON_FILE_IDENTIFIERS.has(candidate.toLowerCase())) {
+    return false;
+  }
+
+  const withoutLine = candidate.replace(/:\d+(?:-\d+)?$/, "");
+
+  // Explicit relative, home, or Windows drive anchors (`./docs/`, `../a.ts`, `~/notes.md`, `C:\dir\`)
+  if (
+    withoutLine.startsWith("./") ||
+    withoutLine.startsWith("../") ||
+    withoutLine.startsWith("~/") ||
+    /^[a-zA-Z]:[\\/]/.test(withoutLine)
+  ) {
+    const rest = withoutLine
+      .replace(/^(?:\.\.\/|\.\/|~\/|[a-zA-Z]:[\\/])/, "")
+      .replace(/[\\/]+$/, "");
+    return rest.length > 0;
+  }
+
+  // Absolute POSIX paths: require >= 2 segments (`/Users/alice/app`, `/workspace/demo/`)
+  // or a known file extension (`/foo.txt`) so single-segment routes like `/cdn` stay plain text.
+  if (withoutLine.startsWith("/")) {
+    const segments = withoutLine.split("/").filter(Boolean);
+    if (segments.length === 0) return false;
+    if (segments.length >= 2) return true;
+    return KNOWN_FILE_EXT_RE.test(withoutLine);
+  }
+
+  // Trailing directory slash without explicit anchor: require >= 2 segments (`src/components/`)
+  // so short prose like `刷/` or `yes/` is NEVER mistaken for a folder.
+  if (withoutLine.endsWith("/") || withoutLine.endsWith("\\")) {
+    const segments = withoutLine.split(/[\\/]/).filter(Boolean);
+    return segments.length >= 2;
+  }
+
+  // Relative path with `/` or `\`: require a known file extension or known extensionless filename
+  // so `刷新/cdn`, `2026/12/22`, and `红/绿/蓝` stay plain text.
+  if (/[\\/]/.test(withoutLine)) {
+    if (KNOWN_FILE_EXT_RE.test(withoutLine)) return true;
+    return KNOWN_EXTENSIONLESS_FILES.has(basename(withoutLine).toLowerCase());
+  }
+
+  // Bare filename without slash: only accept known file extensions (e.g. `README.md`, `App.tsx`)
+  return KNOWN_FILE_EXT_RE.test(withoutLine);
 }
 
 export function splitPathDisplay(rawPath: string): {
@@ -195,16 +323,21 @@ export function isLikelyFileMentionPath(candidate: string): boolean {
 }
 
 /**
- * Finds all Pi CLI `@path` and `@"path with spaces"` file/folder mentions inside `text`.
+ * Finds all Pi CLI file/folder references inside `text`:
+ * - Legacy `@path` / `@"path with spaces"` mentions
+ * - Pi 1.11.0 plain-path references (`src/App.tsx`, `docs/`, `"docs/design spec.md"`, `/tmp/a.pdf`)
  * Respects fenced code blocks and inline backtick code spans when `skipCode` is true.
  */
 export function findFileMentionsInText(
   text: string,
-  options?: { skipCode?: boolean }
+  options?: { skipCode?: boolean; includePlain?: boolean }
 ): ParsedFileMention[] {
-  if (!text || !text.includes("@")) return [];
+  if (!text) return [];
 
   const skipCode = options?.skipCode ?? false;
+  const includePlain = options?.includePlain ?? false;
+  if (!includePlain && !text.includes("@")) return [];
+
   const results: ParsedFileMention[] = [];
   const len = text.length;
   let i = 0;
@@ -224,10 +357,40 @@ export function findFileMentionsInText(
       }
     }
 
-    if (text[i] === "@") {
-      const prevChar = i === 0 ? "" : text[i - 1];
-      if (i === 0 || MENTION_BOUNDARY_BEFORE_RE.test(prevChar)) {
-        const matched = matchFileMentionAtStart(text.slice(i));
+    const prevChar = i === 0 ? "" : text[i - 1];
+    const atBoundary = i === 0 || MENTION_BOUNDARY_BEFORE_RE.test(prevChar);
+
+    if (atBoundary) {
+      // Skip explicit URLs so we never extract `/path/file.html` out of `https://...`
+      if (/^(?:https?:|ftp:|mailto:)/i.test(text.slice(i, i + 8))) {
+        while (i < len && !/\s/.test(text[i])) i += 1;
+        continue;
+      }
+
+      if (text[i] === "@") {
+        const matched = matchFileMentionAtStart(text.slice(i), { allowPlain: false });
+        if (matched) {
+          results.push({
+            ...matched,
+            start: i,
+            end: i + matched.end,
+          });
+          i += matched.end;
+          continue;
+        }
+      } else if (includePlain && !TOKEN_STOP_CHAR_RE.test(text[i])) {
+        const matched = matchFileMentionAtStart(text.slice(i), { allowPlain: true });
+        if (matched) {
+          results.push({
+            ...matched,
+            start: i,
+            end: i + matched.end,
+          });
+          i += matched.end;
+          continue;
+        }
+      } else if (includePlain && text[i] === '"') {
+        const matched = matchFileMentionAtStart(text.slice(i), { allowPlain: true });
         if (matched) {
           results.push({
             ...matched,
@@ -317,13 +480,14 @@ export function findAtomicFileMentionDeletion(
 }
 
 /**
- * Splits leading standalone `@file` mentions from a sent user message so they render
+ * Splits leading standalone file/folder references from a sent user message so they render
  * as structured File Attachment Blocks at the top of the user bubble, while leaving
- * mid-sentence `@file` mentions intact for inline file-block rendering.
+ * mid-sentence file references intact for inline file-block rendering.
  *
- * Examples:
+ * Supports both Pi 1.11.0 plain-path lines and legacy Pi <=1.10.0 `@`-prefixed lines:
+ * - `"src/App.tsx docs/\n\nReview these"` -> leading: [App.tsx, docs/], body: "Review these"
  * - `"@src/App.tsx @docs/\n\nReview these"` -> leading: [App.tsx, docs/], body: "Review these"
- * - `"@src/App.tsx"` -> leading: [App.tsx], body: ""
+ * - `"src/App.tsx"` -> leading: [App.tsx], body: ""
  * - `"Compare @a.ts and @b.ts"` -> leading: [], body: "Compare @a.ts and @b.ts"
  */
 export function splitLeadingFileMentions(text: string): {
@@ -331,18 +495,21 @@ export function splitLeadingFileMentions(text: string): {
   bodyText: string;
 } {
   const trimmed = text.trim();
-  if (!trimmed || !trimmed.startsWith("@")) {
+  if (!trimmed) {
     return { leadingFiles: [], bodyText: text };
   }
 
   const firstNewline = trimmed.indexOf("\n");
   const firstLine = firstNewline === -1 ? trimmed : trimmed.slice(0, firstNewline);
-  const mentions = findFileMentionsInText(firstLine, { skipCode: false });
+  const mentions = findFileMentionsInText(firstLine, {
+    skipCode: false,
+    includePlain: true,
+  });
   if (mentions.length === 0) {
     return { leadingFiles: [], bodyText: text };
   }
 
-  // Verify the entire first line consists ONLY of file mentions and whitespace
+  // Verify the entire first line consists ONLY of file references and whitespace
   let cursor = 0;
   for (const m of mentions) {
     if (firstLine.slice(cursor, m.start).trim().length > 0) {

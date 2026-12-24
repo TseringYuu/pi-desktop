@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import React, { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import { Collapsible } from "../ui/Collapsible";
 import { BoundedScrollBox } from "../ui/BoundedScrollBox";
@@ -9,11 +9,16 @@ import { ModalShell } from "../Modals/ModalShell";
 import { ContextMenuHost, openContextMenu } from "../ui/ContextMenu";
 import { AppErrorBoundary } from "../AppErrorBoundary";
 import { FileDropOverlay } from "../FileDropOverlay";
+import { ChatView } from "../ChatView";
 import { Composer } from "../Composer";
 import { ModelThinkingControl } from "../ModelThinkingControl";
 import { SettingsModal } from "../Modals/SettingsModal";
+import { ResumeModal } from "../Modals/SessionModals";
+import { ConfirmDialog } from "../Modals/ConfirmDialog";
 import { PiInstallOverlay } from "../PiInstallOverlay";
 import { MessageItem } from "../MessageItem";
+import { Sidebar } from "../Sidebar";
+import { ProviderQuotaFooter } from "../sidebar/ProviderQuotaFooter";
 import { UserMessageView } from "../message/UserMessageView";
 import { backend, type DragDropEvent } from "../../lib/tauri";
 import { buildComposerFileAttachment } from "../../lib/file-mentions";
@@ -442,6 +447,11 @@ describe("Core UI & Accessibility components", () => {
       render(<ModelThinkingControl />);
       expect(refreshMock).not.toHaveBeenCalled();
 
+      // Ambient underglow uses pure radial-gradient (never CSS filter: blur(), which triggers WKWebView Metal tile glitches)
+      const glow = screen.getByTestId("thinking-ambient-glow");
+      expect(glow.style.filter).toBe("");
+      expect(glow.style.background).toContain("radial-gradient");
+
       // Opening model selector automatically triggers silent background refresh
       fireEvent.click(screen.getByRole("button", { name: /Qwen3\.8/i }));
       expect(refreshMock).toHaveBeenCalledTimes(1);
@@ -706,6 +716,844 @@ describe("Core UI & Accessibility components", () => {
         sessionState: null,
         submitInput: origSubmit,
         abortActive: origAbort,
+      });
+    }
+  });
+
+  it("Sidebar auto-groups by workspace sorted by updatedAt desc, omits filter bar, and opens item dropdown on the right", () => {
+    const prevState = usePiStore.getState();
+    const sessions = [
+      {
+        id: "sess-ws-a-old",
+        path: "/tmp/pi-sessions/sess-ws-a-old.jsonl",
+        cwd: "/tmp/alpha",
+        name: "Alpha older",
+        firstMessage: "Alpha older",
+        lastAssistantMessage: "",
+        createdAt: "2026-12-16T00:00:00.000Z",
+        updatedAt: 1000,
+        parentSession: null,
+        lastModel: null,
+        messageCount: 2,
+      },
+      {
+        id: "sess-ws-b-new",
+        path: "/tmp/pi-sessions/sess-ws-b-new.jsonl",
+        cwd: "/tmp/beta",
+        name: "Beta newest",
+        firstMessage: "Beta newest",
+        lastAssistantMessage: "",
+        createdAt: "2026-12-16T02:00:00.000Z",
+        updatedAt: 5000,
+        parentSession: null,
+        lastModel: null,
+        messageCount: 2,
+      },
+      {
+        id: "sess-ws-a-new",
+        path: "/tmp/pi-sessions/sess-ws-a-new.jsonl",
+        cwd: "/tmp/alpha",
+        name: "Alpha newer",
+        firstMessage: "Alpha newer",
+        lastAssistantMessage: "",
+        createdAt: "2026-12-16T01:00:00.000Z",
+        updatedAt: 3000,
+        parentSession: null,
+        lastModel: null,
+        messageCount: 2,
+      },
+    ];
+
+    const origInnerW = window.innerWidth;
+    const origInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 800, configurable: true });
+
+    try {
+      usePiStore.setState({
+        sidebarOpen: true,
+        locale: "zh-CN",
+        sessions,
+        cwd: "/tmp/alpha",
+        sessionState: null,
+      });
+
+      const { container } = render(<Sidebar />);
+      const aside = container.querySelector<HTMLElement>('aside[data-pi-region="sidebar"]');
+      const rows = Array.from(container.querySelectorAll<HTMLElement>(".pi-session-item"));
+      expect(aside).toBeTruthy();
+      expect(rows).toHaveLength(3);
+
+      // Top-left logo/sublogo AND old "会话 / 全部工作区" bar are removed
+      expect(screen.queryByLabelText("pi desktop")).not.toBeInTheDocument();
+      expect(screen.queryByText("全部工作区")).not.toBeInTheDocument();
+      expect(screen.queryByText("会话")).not.toBeInTheDocument();
+
+      // New Session button sits right beside the search input
+      const searchRow = screen.getByTestId("sidebar-search-row");
+      expect(searchRow.querySelector('input[type="text"]')).toBeTruthy();
+      expect(
+        searchRow.querySelector(
+          'button[aria-label*="新会话"], button[aria-label*="New session"]'
+        )
+      ).toBeTruthy();
+
+      // Workspace groups ordered by newest updatedAt desc: beta (5000) -> alpha (3000)
+      const groupEls = Array.from(
+        container.querySelectorAll<HTMLElement>("[data-workspace-group]")
+      );
+      expect(groupEls.map((el) => el.dataset.workspaceGroup)).toEqual([
+        "/tmp/beta",
+        "/tmp/alpha",
+      ]);
+
+      // Sessions inside each workspace ordered by updatedAt desc
+      expect(rows.map((r) => r.textContent)).toEqual([
+        "Beta newest",
+        "Alpha newer",
+        "Alpha older",
+      ]);
+
+      // Clicking `⋯` opens right-side action dropdown with Rename & Move to Trash (no legacy Pin/Group/Archive)
+      vi.spyOn(aside!, "getBoundingClientRect").mockReturnValue({
+        left: 0,
+        right: 240,
+        top: 0,
+        bottom: 800,
+        width: 240,
+        height: 800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(rows[0], "getBoundingClientRect").mockReturnValue({
+        left: 8,
+        right: 232,
+        top: 180,
+        bottom: 212,
+        width: 224,
+        height: 32,
+        x: 8,
+        y: 180,
+        toJSON: () => ({}),
+      });
+
+      const triggers = screen.getAllByRole("button", { name: /更多操作|More actions/i });
+      fireEvent.click(triggers[0]);
+
+      const menu = screen.getByRole("menu");
+      expect(menu.style.left).toBe("246px");
+      expect(menu.style.top).toBe("180px");
+      expect(screen.getByRole("menuitem", { name: "重命名" })).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "移至废纸篓" })).toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: "分组" })).not.toBeInTheDocument();
+
+      // Bespoke animated workspace folder icon reflects open/closed state on toggle
+      const firstFolderIcon = groupEls[0].querySelector<SVGSVGElement>(".pi-folder-icon");
+      expect(firstFolderIcon?.dataset.open).toBe("true");
+      const firstHeaderBtn = groupEls[0].querySelector<HTMLButtonElement>(".pi-workspace-trigger")!;
+      expect(firstHeaderBtn.getAttribute("aria-expanded")).toBe("true");
+      fireEvent.click(firstHeaderBtn);
+      expect(firstFolderIcon?.dataset.open).toBe("false");
+      expect(firstHeaderBtn.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(firstHeaderBtn);
+      expect(firstFolderIcon?.dataset.open).toBe("true");
+      expect(firstHeaderBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      window.localStorage.removeItem("pi_desktop_collapsed_workspaces_v1");
+      Object.defineProperty(window, "innerWidth", { value: origInnerW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origInnerH, configurable: true });
+      usePiStore.setState({
+        sidebarOpen: prevState.sidebarOpen,
+        locale: prevState.locale,
+        sessions: prevState.sessions,
+        cwd: prevState.cwd,
+        sessionState: prevState.sessionState,
+      });
+    }
+  });
+
+  it("ChatView renders frameless compacting indicator and hides Responding while compacting", () => {
+    const prev = usePiStore.getState();
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "你好" }],
+            timestamp: Date.now(),
+          },
+        ],
+        streamingAssistant: null,
+        compactionReason: "manual",
+        sessionState: {
+          thinkingLevel: "medium",
+          isStreaming: true,
+          isCompacting: true,
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          sessionId: "sess-compact-ui",
+          autoCompactionEnabled: true,
+          messageCount: 1,
+          pendingMessageCount: 0,
+        },
+      });
+
+      render(<ChatView />);
+
+      const indicator = screen.getByTestId("compacting-indicator");
+      expect(indicator).toHaveTextContent("正在压缩上下文...");
+      expect(indicator.style.border).toBe("");
+      expect(indicator.style.background).toBe("");
+      expect(screen.queryByText("回复中...")).not.toBeInTheDocument();
+    } finally {
+      usePiStore.setState({
+        locale: prev.locale,
+        messages: prev.messages,
+        streamingAssistant: prev.streamingAssistant,
+        compactionReason: prev.compactionReason,
+        sessionState: prev.sessionState,
+      });
+    }
+  });
+
+  it("ChatView yields auto-follow immediately on upward wheel or scrollbar scroll during rapid streaming", () => {
+    const prev = usePiStore.getState();
+    const makeStreamMsg = (text: string) => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text }],
+      api: "openai-responses",
+      provider: "openai",
+      model: "gpt-6.3-astra",
+      usage: {
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 120,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+      stopReason: "stop" as const,
+      timestamp: Date.now(),
+    });
+
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "输出很长的内容" }],
+            timestamp: Date.now() - 1000,
+          },
+        ],
+        streamingAssistant: makeStreamMsg("chunk 1"),
+        compactionReason: null,
+        sessionState: {
+          thinkingLevel: "medium",
+          isStreaming: true,
+          isCompacting: false,
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          sessionId: "sess-stream-scroll",
+          autoCompactionEnabled: true,
+          messageCount: 1,
+          pendingMessageCount: 0,
+        },
+      });
+
+      const { container } = render(<ChatView />);
+      const scrollEl = container.querySelector<HTMLDivElement>(
+        '[data-pi-region="chat-scroll"]'
+      )!;
+      expect(scrollEl).toBeTruthy();
+
+      let virtualScrollHeight = 1600;
+      let virtualScrollTop = 1000;
+      Object.defineProperty(scrollEl, "clientHeight", {
+        get: () => 600,
+        configurable: true,
+      });
+      Object.defineProperty(scrollEl, "scrollHeight", {
+        get: () => virtualScrollHeight,
+        configurable: true,
+      });
+      Object.defineProperty(scrollEl, "scrollTop", {
+        get: () => virtualScrollTop,
+        set: (v: number) => {
+          virtualScrollTop = Math.max(0, Math.min(v, virtualScrollHeight - 600));
+        },
+        configurable: true,
+      });
+
+      // Token 2 arrives while auto-following -> snaps cleanly to bottom (1000 -> 1080)
+      virtualScrollHeight = 1680;
+      act(() => {
+        usePiStore.setState({ streamingAssistant: makeStreamMsg("chunk 1\nchunk 2") });
+      });
+      expect(virtualScrollTop).toBe(1080);
+
+      // User scrolls UP gently by just 10px (within the old 24px trap & inside old 140ms lockout!)
+      fireEvent.wheel(scrollEl, { deltaY: -10 });
+      virtualScrollTop = 1070;
+      fireEvent.scroll(scrollEl);
+
+      // Rapid subsequent streaming chunks arrive -> must NOT yank scrollTop back to bottom!
+      virtualScrollHeight = 1820;
+      act(() => {
+        usePiStore.setState({ streamingAssistant: makeStreamMsg("chunk 1\nchunk 2\nchunk 3") });
+      });
+      expect(virtualScrollTop).toBe(1070);
+
+      // User scrolls back down to bottom after >200ms -> resumes auto-follow
+      // Also test scrollbar drag up WITHOUT wheel event
+      act(() => {
+        usePiStore.setState({ scrollToBottomNonce: prev.scrollToBottomNonce + 1 });
+      });
+      expect(virtualScrollTop).toBe(1220);
+
+      // Simulate dragging scrollbar thumb upward (scroll event only, no wheel) right after snap
+      virtualScrollTop = 900;
+      fireEvent.scroll(scrollEl);
+
+      virtualScrollHeight = 1950;
+      act(() => {
+        usePiStore.setState({ streamingAssistant: makeStreamMsg("chunk 1\nchunk 2\nchunk 3\nchunk 4") });
+      });
+      expect(virtualScrollTop).toBe(900);
+    } finally {
+      usePiStore.setState({
+        locale: prev.locale,
+        messages: prev.messages,
+        streamingAssistant: prev.streamingAssistant,
+        compactionReason: prev.compactionReason,
+        sessionState: prev.sessionState,
+        scrollToBottomNonce: prev.scrollToBottomNonce,
+      });
+    }
+  });
+
+  it("requires confirmation before deleting a single session or archiving all sessions of a workspace", async () => {
+    const prev = usePiStore.getState();
+    const deleteSessionMock = vi.fn().mockResolvedValue(undefined);
+    const deleteSessionsMock = vi.fn().mockResolvedValue(undefined);
+
+    try {
+      usePiStore.setState({
+        sidebarOpen: true,
+        locale: "zh-CN",
+        cwd: "/tmp/alpha",
+        sessionState: null,
+        deleteSession: deleteSessionMock,
+        deleteSessions: deleteSessionsMock,
+        sessions: [
+          {
+            id: "a1",
+            path: "/tmp/alpha/1.jsonl",
+            cwd: "/tmp/alpha",
+            name: "Alpha older",
+            createdAt: "2026-12-16T00:00:01.000Z",
+            updatedAt: 1000,
+            messageCount: 1,
+            firstMessage: "Alpha older",
+            parentSession: null,
+            lastModel: null,
+          },
+          {
+            id: "a2",
+            path: "/tmp/alpha/2.jsonl",
+            cwd: "/tmp/alpha",
+            name: "Alpha newer",
+            createdAt: "2026-12-16T00:00:03.000Z",
+            updatedAt: 3000,
+            messageCount: 2,
+            firstMessage: "Alpha newer",
+            parentSession: null,
+            lastModel: null,
+          },
+          {
+            id: "b1",
+            path: "/tmp/beta/1.jsonl",
+            cwd: "/tmp/beta",
+            name: "Beta newest",
+            createdAt: "2026-12-16T00:00:05.000Z",
+            updatedAt: 5000,
+            messageCount: 3,
+            firstMessage: "Beta newest",
+            parentSession: null,
+            lastModel: null,
+          },
+        ],
+      });
+
+      const { container } = render(<Sidebar />);
+
+      // 1) Single-session delete opens ConfirmDialog instead of deleting immediately
+      const triggers = screen.getAllByRole("button", { name: /更多操作|More actions/i });
+      fireEvent.click(triggers[0]);
+      fireEvent.click(screen.getByRole("menuitem", { name: "移至废纸篓" }));
+
+      expect(deleteSessionMock).not.toHaveBeenCalled();
+      const singleDialog = screen.getByRole("alertdialog");
+      expect(singleDialog).toHaveTextContent("Beta newest");
+
+      // Cancelling dismisses dialog without deleting
+      fireEvent.click(within(singleDialog).getByRole("button", { name: "取消" }));
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(deleteSessionMock).not.toHaveBeenCalled();
+
+      // Re-open and confirm single-session delete
+      fireEvent.click(triggers[0]);
+      fireEvent.click(screen.getByRole("menuitem", { name: "移至废纸篓" }));
+      const singleDialog2 = screen.getByRole("alertdialog");
+      fireEvent.click(within(singleDialog2).getByRole("button", { name: "移至废纸篓" }));
+      await waitFor(() => {
+        expect(deleteSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(deleteSessionMock).toHaveBeenCalledWith("/tmp/beta/1.jsonl");
+      await waitFor(() => {
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+
+      // 2) Workspace batch archive button opens ConfirmDialog with exact session count
+      const alphaGroup = container.querySelector<HTMLElement>('[data-workspace-group="/tmp/alpha"]')!;
+      const archiveBtn = within(alphaGroup).getByRole("button", { name: "归档工作区全部会话" });
+      fireEvent.click(archiveBtn);
+
+      expect(deleteSessionsMock).not.toHaveBeenCalled();
+      const wsDialog = screen.getByRole("alertdialog");
+      expect(wsDialog).toHaveTextContent("alpha");
+      expect(wsDialog).toHaveTextContent("2 个会话");
+
+      // Cancel keeps everything intact
+      fireEvent.click(within(wsDialog).getByRole("button", { name: "取消" }));
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(deleteSessionsMock).not.toHaveBeenCalled();
+
+      // Confirm archives all sessions of /tmp/alpha in one batch call
+      fireEvent.click(archiveBtn);
+      const wsDialog2 = screen.getByRole("alertdialog");
+      fireEvent.click(within(wsDialog2).getByRole("button", { name: "全部归档" }));
+      await waitFor(() => {
+        expect(deleteSessionsMock).toHaveBeenCalledTimes(1);
+      });
+      expect(deleteSessionsMock).toHaveBeenCalledWith(
+        ["/tmp/alpha/1.jsonl", "/tmp/alpha/2.jsonl"],
+        "alpha"
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+    } finally {
+      window.localStorage.removeItem("pi_desktop_collapsed_workspaces_v1");
+      usePiStore.setState({
+        sidebarOpen: prev.sidebarOpen,
+        locale: prev.locale,
+        cwd: prev.cwd,
+        sessionState: prev.sessionState,
+        sessions: prev.sessions,
+        deleteSession: prev.deleteSession,
+        deleteSessions: prev.deleteSessions,
+      });
+    }
+  });
+
+  it("ResumeModal requires confirmation for session deletion and Escape only closes the confirm layer", async () => {
+    const prev = usePiStore.getState();
+    const deleteSessionMock = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        deleteSession: deleteSessionMock,
+        sessions: [
+          {
+            id: "r1",
+            path: "/tmp/proj/r1.jsonl",
+            cwd: "/tmp/proj",
+            name: "Resume Target",
+            createdAt: "2026-12-16T00:00:02.000Z",
+            updatedAt: 2000,
+            messageCount: 4,
+            firstMessage: "Resume Target",
+            parentSession: null,
+            lastModel: null,
+          },
+        ],
+      });
+
+      render(<ResumeModal onClose={onClose} />);
+      fireEvent.click(screen.getByRole("button", { name: "移至废纸篓" }));
+
+      expect(deleteSessionMock).not.toHaveBeenCalled();
+      expect(screen.getByRole("alertdialog")).toHaveTextContent("Resume Target");
+
+      // Escape dismisses only the confirmation dialog, keeping ResumeModal open
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Re-open and confirm deletion
+      fireEvent.click(screen.getByRole("button", { name: "移至废纸篓" }));
+      const dialog = screen.getByRole("alertdialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "移至废纸篓" }));
+      await waitFor(() => {
+        expect(deleteSessionMock).toHaveBeenCalledWith("/tmp/proj/r1.jsonl");
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+      });
+    } finally {
+      usePiStore.setState({
+        locale: prev.locale,
+        sessions: prev.sessions,
+        deleteSession: prev.deleteSession,
+      });
+    }
+  });
+
+  it("collapses Sidebar top macOS traffic-light inset in fullscreen and restores it when windowed", () => {
+    const prev = usePiStore.getState();
+    const origPlatform = Object.getOwnPropertyDescriptor(window.navigator, "platform");
+
+    try {
+      Object.defineProperty(window.navigator, "platform", {
+        value: "MacIntel",
+        configurable: true,
+      });
+      usePiStore.setState({
+        sidebarOpen: true,
+        windowFullscreen: false,
+        uiZoom: 1,
+        sessions: [],
+      });
+
+      render(<Sidebar />);
+      const topInset = screen.getByTestId("sidebar-top-inset");
+      expect(topInset.style.height).toBe("36px");
+
+      act(() => {
+        usePiStore.getState().setWindowFullscreen(true);
+      });
+      expect(topInset.style.height).toBe("8px");
+
+      act(() => {
+        usePiStore.getState().setWindowFullscreen(false);
+      });
+      expect(topInset.style.height).toBe("36px");
+    } finally {
+      if (origPlatform) {
+        Object.defineProperty(window.navigator, "platform", origPlatform);
+      }
+      usePiStore.setState({
+        sidebarOpen: prev.sidebarOpen,
+        windowFullscreen: prev.windowFullscreen,
+        uiZoom: prev.uiZoom,
+        sessions: prev.sessions,
+      });
+    }
+  });
+
+  it("highlights the loading session immediately in Sidebar and shows loading skeleton in ChatView", () => {
+    const prev = usePiStore.getState();
+    const targetSession = {
+      id: "sess-target",
+      path: "/tmp/ws/target.jsonl",
+      cwd: "/tmp/ws",
+      name: "Target Session",
+      createdAt: "2026-12-17T00:00:00.000Z",
+      updatedAt: 5000,
+      messageCount: 12,
+      firstMessage: "Target Session",
+      parentSession: null,
+      lastModel: null,
+    };
+    const oldSession = {
+      id: "sess-old",
+      path: "/tmp/ws/old.jsonl",
+      cwd: "/tmp/ws",
+      name: "Old Session",
+      createdAt: "2026-12-16T00:00:00.000Z",
+      updatedAt: 2000,
+      messageCount: 4,
+      firstMessage: "Old Session",
+      parentSession: null,
+      lastModel: null,
+    };
+
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        sidebarOpen: true,
+        cwd: "/tmp/ws",
+        sessions: [targetSession, oldSession],
+        sessionState: {
+          sessionId: "sess-old",
+          sessionFile: "/tmp/ws/old.jsonl",
+          sessionName: "Old Session",
+          isStreaming: false,
+          isCompacting: false,
+          autoCompactionEnabled: true,
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          thinkingLevel: "medium",
+          messageCount: 4,
+          pendingMessageCount: 0,
+        },
+        loadingSession: targetSession,
+        messages: [],
+        streamingAssistant: null,
+        liveBash: null,
+        compactionReason: null,
+      });
+
+      const { container } = render(
+        <div>
+          <Sidebar />
+          <ChatView />
+        </div>
+      );
+
+      // Sidebar immediately marks Target Session active (not Old Session)
+      const activeItems = container.querySelectorAll('.pi-session-item[data-active="true"]');
+      expect(activeItems).toHaveLength(1);
+      expect(activeItems[0]).toHaveTextContent("Target Session");
+
+      // ChatView shows the session loading skeleton instead of empty workspace view
+      const loadingStage = screen.getByTestId("chat-session-loading");
+      expect(loadingStage).toBeInTheDocument();
+      expect(loadingStage).toHaveTextContent("正在加载会话...");
+    } finally {
+      usePiStore.setState({
+        locale: prev.locale,
+        sidebarOpen: prev.sidebarOpen,
+        cwd: prev.cwd,
+        sessions: prev.sessions,
+        sessionState: prev.sessionState,
+        loadingSession: prev.loadingSession,
+        messages: prev.messages,
+        streamingAssistant: prev.streamingAssistant,
+        liveBash: prev.liveBash,
+        compactionReason: prev.compactionReason,
+      });
+    }
+  });
+
+  it("toggling thinkingVisible while streaming uses lightweight plain-text thinking body without freezing", () => {
+    const prev = usePiStore.getState();
+    const hugeThinking = "正在分析配置与链路细节...\n".repeat(1200);
+
+    try {
+      usePiStore.setState({
+        locale: "zh-CN",
+        thinkingVisible: false,
+        loadingSession: null,
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "排查问题" }],
+            timestamp: 1000,
+          },
+        ],
+        streamingAssistant: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: hugeThinking }],
+          stopReason: "pending",
+          timestamp: 1001,
+        },
+        sessionState: {
+          sessionId: "sess-stream-think",
+          sessionFile: "/tmp/stream.jsonl",
+          isStreaming: true,
+          isCompacting: false,
+          autoCompactionEnabled: true,
+          steeringMode: "one-at-a-time",
+          followUpMode: "one-at-a-time",
+          thinkingLevel: "high",
+          messageCount: 1,
+          pendingMessageCount: 0,
+        },
+      });
+
+      render(<ChatView />);
+      expect(screen.queryByTestId("thinking-plain-body")).not.toBeInTheDocument();
+
+      // Toggle `hideThinkingBlock` off -> `thinkingVisible: true` mid-stream
+      act(() => {
+        usePiStore.setState({ thinkingVisible: true });
+      });
+
+      const plainBody = screen.getByTestId("thinking-plain-body");
+      expect(plainBody).toBeInTheDocument();
+      expect(plainBody.textContent?.length).toBeGreaterThan(10000);
+    } finally {
+      usePiStore.setState({
+        locale: prev.locale,
+        thinkingVisible: prev.thinkingVisible,
+        loadingSession: prev.loadingSession,
+        messages: prev.messages,
+        streamingAssistant: prev.streamingAssistant,
+        sessionState: prev.sessionState,
+      });
+    }
+  });
+
+  it("renders friendly app quit confirmation with running-session caution and invokes confirm callback", async () => {
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ConfirmDialog
+        title="退出 pi desktop"
+        description="确定要关闭 pi desktop 吗？会话记录与未发送草稿会自动保存，下次打开时将自动恢复上次会话。"
+        warning="当前仍有 1 个会话正在运行，退出后这些任务将被中止。"
+        cancelLabel="继续使用"
+        confirmLabel="退出应用"
+        danger
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />
+    );
+
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("退出 pi desktop");
+    expect(dialog).toHaveTextContent("下次打开时将自动恢复上次会话");
+    expect(dialog).toHaveTextContent("当前仍有 1 个会话正在运行");
+
+    // Cancel keeps app running
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续使用" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Confirm triggers exit
+    fireEvent.click(within(dialog).getByRole("button", { name: "退出应用" }));
+    await waitFor(() => {
+      expect(onConfirm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("shows extensions button badge only when extensions have errors", () => {
+    const { rerender } = render(
+      <ProviderQuotaFooter
+        providers={[]}
+        providersLoading={false}
+        errorExtCount={0}
+        onRefreshProviders={vi.fn()}
+        onOpenModal={vi.fn()}
+      />
+    );
+
+    const extBtn = screen.getByRole("button", { name: /扩展|Extensions/i });
+    expect(extBtn.querySelector("span")).toBeNull();
+
+    rerender(
+      <ProviderQuotaFooter
+        providers={[]}
+        providersLoading={false}
+        errorExtCount={1}
+        onRefreshProviders={vi.fn()}
+        onOpenModal={vi.fn()}
+      />
+    );
+
+    const badge = extBtn.querySelector("span");
+    expect(badge).not.toBeNull();
+    expect(badge?.style.background).toBe("var(--status-warn)");
+  });
+
+  it("renders Pi 1.11.0 plain-path file blocks in UserMessageView and exposes markdown.showLinkUrls in SettingsModal", () => {
+    const updateMock = vi.fn().mockResolvedValue(undefined);
+    const prevUpdate = usePiStore.getState().updateSettings;
+    const prevCheckPi = usePiStore.getState().checkPiUpdate;
+
+    // 1. UserMessageView renders Pi 1.11.0 plain-path leading & inline files cleanly
+    const { container, unmount } = render(
+      <UserMessageView
+        userMsg={{
+          role: "user",
+          timestamp: Date.now(),
+          content: [
+            {
+              type: "text",
+              text: 'src/App.tsx "docs/会议\u3000メモ.md"\n\nPlease inspect src/main.ts',
+            },
+          ],
+        }}
+      />
+    );
+    const fileBlocks = container.querySelectorAll(
+      '[data-attachment-block="file"][data-attachment-variant="message"]'
+    );
+    expect(fileBlocks).toHaveLength(2);
+    expect(screen.getByText("App.tsx")).toBeInTheDocument();
+    expect(
+      screen.getByText("会议\u3000メモ.md", { normalizer: (s) => s })
+    ).toBeInTheDocument();
+    const inlineChips = container.querySelectorAll(".pi-inline-file-block");
+    expect(inlineChips).toHaveLength(1);
+    expect(inlineChips[0]).toHaveAttribute("data-file-link", "src/main.ts");
+    unmount();
+
+    // 1b. Ordinary prompts with slashes (`刷/`, `/cdn`, `刷新/cdn`) stay plain text, never folder blocks
+    const proseView = render(
+      <UserMessageView
+        userMsg={{
+          role: "user",
+          timestamp: Date.now(),
+          content: [{ type: "text", text: "刷/" }],
+        }}
+      />
+    );
+    expect(
+      proseView.container.querySelector('[data-attachment-block="file"]')
+    ).toBeNull();
+    expect(
+      proseView.container.querySelector(".pi-inline-file-block")
+    ).toBeNull();
+    expect(proseView.container.textContent).toContain("刷/");
+    proseView.unmount();
+
+    // 2. SettingsModal wires Pi 1.11.0 `markdown.showLinkUrls` switch cleanly
+    usePiStore.setState({
+      locale: "zh-CN",
+      settings: {
+        user: { markdown: { showLinkUrls: false } },
+        project: {},
+        userPath: "/tmp/settings.json",
+        projectPath: null,
+      },
+      piUpdateLastCheckedAt: Date.now(),
+      piUpdateStatus: {
+        currentVersion: "1.11.0",
+        compatVersion: "1.11.0",
+        latestVersion: "1.11.0",
+        releaseNote: null,
+        hasUpdate: false,
+        isOlderThanCompat: false,
+        isExactCompat: true,
+        binaryPath: "/usr/local/bin/pi",
+        checkError: null,
+      },
+      updateSettings: updateMock,
+      checkPiUpdate: vi.fn().mockResolvedValue(null),
+    });
+
+    try {
+      render(<SettingsModal onClose={() => {}} />);
+      const row = screen.getByText("显示链接目标地址").parentElement?.parentElement;
+      const toggle = row?.querySelector<HTMLButtonElement>('button[role="switch"]');
+      expect(toggle).toBeTruthy();
+      expect(toggle).toHaveAttribute("aria-checked", "false");
+      fireEvent.click(toggle!);
+      expect(updateMock).toHaveBeenCalledWith("user", {
+        markdown: { showLinkUrls: true },
+      });
+    } finally {
+      usePiStore.setState({
+        updateSettings: prevUpdate,
+        checkPiUpdate: prevCheckPi,
       });
     }
   });

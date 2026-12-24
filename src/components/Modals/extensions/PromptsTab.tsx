@@ -162,7 +162,7 @@ export const PromptsTab: React.FC<{
     try {
       await backend.revealInFinder(path);
     } catch {
-      const parent = path.replace(/\/[^/]+$/, "");
+      const parent = path.replace(/[\\/][^\\/]+$/, "");
       if (parent && parent !== path) {
         await backend.revealInFinder(parent).catch(() => {});
       }

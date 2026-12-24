@@ -16,6 +16,7 @@ import { PROVIDER_CATALOG } from "../../protocol/pi-cli-commands";
 import {
   backend,
   type CustomModelSpec,
+  type CustomModelType,
   type CustomProviderConfig,
 } from "../../lib/tauri";
 import { ModalShell } from "./ModalShell";
@@ -83,6 +84,7 @@ function emptyCustomDraft(): CustomDraft {
       {
         id: "",
         name: "",
+        modelType: "chat",
         api: null,
         reasoning: false,
         supportsImage: true,
@@ -106,11 +108,12 @@ function draftFromConfig(cfg: CustomProviderConfig): CustomDraft {
     authHeader: cfg.authHeader,
     models:
       cfg.models.length > 0
-        ? cfg.models.map((m) => ({ ...m }))
+        ? cfg.models.map((m) => ({ ...m, modelType: m.modelType ?? "chat" }))
         : [
             {
               id: "",
               name: "",
+              modelType: "chat",
               api: null,
               reasoning: false,
               supportsImage: true,
@@ -1211,6 +1214,7 @@ export const AuthModal: React.FC<{
                           {
                             id: "",
                             name: "",
+                            modelType: "chat",
                             api: null,
                             reasoning: false,
                             supportsImage: true,
@@ -1286,52 +1290,113 @@ export const AuthModal: React.FC<{
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between gap-3 text-[11.5px]">
-                        <div className="flex items-center gap-3.5">
-                          <Checkbox
-                            checked={m.reasoning}
-                            onChange={(checked) => {
-                              const next = editingDraft.models.slice();
-                              next[idx] = { ...m, reasoning: checked };
-                              setEditingDraft({ ...editingDraft, models: next });
-                            }}
-                            label={t("providers.supportsReasoning")}
-                          />
-                          <Checkbox
-                            checked={m.supportsImage}
-                            onChange={(checked) => {
-                              const next = editingDraft.models.slice();
-                              next[idx] = { ...m, supportsImage: checked };
-                              setEditingDraft({ ...editingDraft, models: next });
-                            }}
-                            label={t("providers.supportsImage")}
-                          />
-                        </div>
+                      {(() => {
+                        const modelType: CustomModelType =
+                          m.modelType === "classifier" || m.modelType === "image"
+                            ? m.modelType
+                            : "chat";
+                        return (
+                          <>
+                            <div className="flex flex-wrap items-center justify-between gap-2.5 text-[11.5px]">
+                              <div className="flex items-center gap-3">
+                                <Select
+                                  value={modelType}
+                                  options={[
+                                    { value: "chat", label: t("providers.modelType.chat") },
+                                    { value: "classifier", label: t("providers.modelType.classifier") },
+                                    { value: "image", label: t("providers.modelType.image") },
+                                  ]}
+                                  onChange={(v) => {
+                                    const nextType = v as CustomModelType;
+                                    const next = editingDraft.models.slice();
+                                    next[idx] = {
+                                      ...m,
+                                      modelType: nextType,
+                                      reasoning: nextType === "chat" ? m.reasoning : false,
+                                      contextWindow:
+                                        nextType === "image"
+                                          ? null
+                                          : m.contextWindow ?? (nextType === "classifier" ? 32768 : 128000),
+                                    };
+                                    setEditingDraft({ ...editingDraft, models: next });
+                                  }}
+                                />
+                                {modelType === "chat" && (
+                                  <Checkbox
+                                    checked={m.reasoning}
+                                    onChange={(checked) => {
+                                      const next = editingDraft.models.slice();
+                                      next[idx] = { ...m, reasoning: checked };
+                                      setEditingDraft({ ...editingDraft, models: next });
+                                    }}
+                                    label={t("providers.supportsReasoning")}
+                                  />
+                                )}
+                                <Checkbox
+                                  checked={m.supportsImage}
+                                  onChange={(checked) => {
+                                    const next = editingDraft.models.slice();
+                                    next[idx] = { ...m, supportsImage: checked };
+                                    setEditingDraft({ ...editingDraft, models: next });
+                                  }}
+                                  label={t("providers.supportsImage")}
+                                />
+                              </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <span style={{ color: "var(--text-tertiary)" }}>
-                            {t("providers.ctxLabel")}
-                          </span>
-                          <input
-                            type="number"
-                            value={m.contextWindow ?? 128000}
-                            onChange={(e) => {
-                              const next = editingDraft.models.slice();
-                              next[idx] = {
-                                ...m,
-                                contextWindow: Number(e.target.value) || 128000,
-                              };
-                              setEditingDraft({ ...editingDraft, models: next });
-                            }}
-                            className="w-20 rounded px-1.5 py-0.5 text-right text-[11px] font-mono outline-none"
-                            style={{
-                              background: "var(--bg-canvas)",
-                              color: "var(--text-primary)",
-                              border: "1px solid var(--border-subtle)",
-                            }}
-                          />
-                        </div>
-                      </div>
+                              {modelType !== "image" && (
+                                <div className="flex items-center gap-1.5">
+                                  <span style={{ color: "var(--text-tertiary)" }}>
+                                    {t("providers.ctxLabel")}
+                                  </span>
+                                  <input
+                                    type="number"
+                                    value={m.contextWindow ?? (modelType === "classifier" ? 32768 : 128000)}
+                                    onChange={(e) => {
+                                      const next = editingDraft.models.slice();
+                                      next[idx] = {
+                                        ...m,
+                                        contextWindow:
+                                          Number(e.target.value) ||
+                                          (modelType === "classifier" ? 32768 : 128000),
+                                      };
+                                      setEditingDraft({ ...editingDraft, models: next });
+                                    }}
+                                    className="w-20 rounded px-1.5 py-0.5 text-right text-[11px] font-mono outline-none"
+                                    style={{
+                                      background: "var(--bg-canvas)",
+                                      color: "var(--text-primary)",
+                                      border: "1px solid var(--border-subtle)",
+                                    }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+
+                            {modelType !== "chat" && (
+                              <input
+                                type="text"
+                                value={m.api ?? ""}
+                                onChange={(e) => {
+                                  const next = editingDraft.models.slice();
+                                  next[idx] = { ...m, api: e.target.value || null };
+                                  setEditingDraft({ ...editingDraft, models: next });
+                                }}
+                                placeholder={
+                                  modelType === "classifier"
+                                    ? t("providers.classifierApiPlaceholder")
+                                    : t("providers.imageApiPlaceholder")
+                                }
+                                className="w-full rounded px-2 py-1 text-[11.5px] font-mono outline-none"
+                                style={{
+                                  background: "var(--bg-canvas)",
+                                  color: "var(--text-primary)",
+                                  border: "1px solid var(--border-subtle)",
+                                }}
+                              />
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   ))}
                 </div>

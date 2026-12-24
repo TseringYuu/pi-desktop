@@ -881,10 +881,11 @@ description: Customize, extend, restyle, or reassemble pi desktop's UI and behav
 
 ## STRICT BOUNDARY RULES (MUST FOLLOW)
 
-1. **ONLY write extension files inside `~/.pi/agent/desktop-extensions/`**.
-2. **NEVER inspect, modify, or patch `pi desktop`'s own source code** (`src/`, `src-tauri/`, `Cargo.toml`, `package.json`, `pi_desktop/`), **NEVER run `tauri build` / `build-app.sh`**, and **NEVER replace `/Applications/pi desktop.app`** when fulfilling a desktop customization or plugin request — even if the `pi_desktop` source repo happens to exist inside the user's workspace!
-3. **NEVER call internal/private Tauri APIs** like `window.__TAURI_INTERNALS__.invoke(...)` directly. Always use the official `api.*` SDK (`api.ui`, `api.fs`, `api.markdown`, `api.state`, `api.actions`, `api.styles`, `api.commands`, `api.storage`, `api.icons`).
-4. If a requested native capability is genuinely unavailable in the official `api.*` SDK, **do NOT hack app source code** — stop and explain clearly which SDK capability is missing so the user can decide.
+1. **ONLY write extension files inside `~/.pi/agent/desktop-extensions/` — and ONLY when the user explicitly asks to add, customize, or update a desktop UI feature or extension**.
+2. **NEVER create temporary, diagnostic, or debug extensions** (such as `zz-diag`, `debug-*`, full-screen `<pre>` dumps, or `overlay.floating` state-inspector banners) to inspect runtime state, and **NEVER run `osascript` / `screencapture` to activate or scrape the `pi desktop` window**.
+3. **NEVER inspect, modify, or patch `pi desktop`'s own source code** (`src/`, `src-tauri/`, `Cargo.toml`, `package.json`, `pi_desktop/`), **NEVER run `tauri build` / `build-app.sh`**, and **NEVER replace `/Applications/pi desktop.app`** when fulfilling a desktop customization or plugin request — even if the `pi_desktop` source repo happens to exist inside the user's workspace!
+4. **NEVER call internal/private Tauri APIs** like `window.__TAURI_INTERNALS__.invoke(...)` directly. Always use the official `api.*` SDK (`api.ui`, `api.fs`, `api.markdown`, `api.state`, `api.actions`, `api.styles`, `api.commands`, `api.storage`, `api.icons`).
+5. If a requested native capability is genuinely unavailable in the official `api.*` SDK, **do NOT hack app source code** — stop and explain clearly which SDK capability is missing so the user can decide.
 
 ## Where to write extensions
 
@@ -898,7 +899,7 @@ Create extensions inside `~/.pi/agent/desktop-extensions/`:
   - `~/.pi/agent/desktop-extensions/<id>.js`
 
 `<id>` must use only ASCII letters, digits, `-`, and `_`.
-`pi desktop` watches `~/.pi/agent/desktop-extensions/` and **hot-reloads changes automatically within ~1 second** (zero app restart required).
+Newly created extensions stay **pending approval** until the user clicks **Enable** in the `pi desktop` notification toast or Extensions Manager (`Cmd+Shift+E`); once approved, `pi desktop` watches `~/.pi/agent/desktop-extensions/` and **hot-reloads subsequent edits automatically within ~1 second** (zero app restart required).
 
 Read `~/.pi/agent/desktop-extensions/SDK.md` and `~/.pi/agent/desktop-extensions/sdk.d.ts` for the complete API, slot names, props, `api.fs` methods, `api.markdown`, and CSS tokens before writing an extension.
 
@@ -914,8 +915,8 @@ Read `~/.pi/agent/desktop-extensions/SDK.md` and `~/.pi/agent/desktop-extensions
 
 const SDK_DOC_MD: &str = r#"# Pi Desktop Extension SDK (v1.1.0)
 
-Extensions live in `~/.pi/agent/desktop-extensions/` and hot-reload automatically whenever saved.
-**Never modify `pi desktop` app source code or invoke `window.__TAURI_INTERNALS__` directly — build strictly with this SDK.**
+Extensions live in `~/.pi/agent/desktop-extensions/`. Newly created extensions require explicit user approval in `pi desktop` before running; approved extensions hot-reload automatically whenever saved.
+**Never write temporary/diagnostic UI overlays to inspect runtime state, never modify `pi desktop` app source code, and never invoke `window.__TAURI_INTERNALS__` directly.**
 
 ## Extension Entry Format
 

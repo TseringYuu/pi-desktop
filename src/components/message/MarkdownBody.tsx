@@ -9,13 +9,27 @@ export const MarkdownBody: React.FC<{
   className?: string;
   breaks?: boolean;
   fileChips?: boolean;
+  streaming?: boolean;
 }> = React.memo(
-  ({ text, className = "pi-markdown", breaks = false, fileChips = false }) => {
+  ({
+    text,
+    className = "pi-markdown",
+    breaks = false,
+    fileChips = false,
+    streaming = false,
+  }) => {
     const { t } = useI18n();
+    const showLinkUrls = usePiStore((s) => s.showLinkUrls);
     const containerRef = useRef<HTMLDivElement>(null);
     const html = useMemo(
-      () => renderMarkdown(text, { breaks, fileChips }),
-      [text, breaks, fileChips]
+      () =>
+        renderMarkdown(text, {
+          breaks,
+          fileChips,
+          showLinkUrls,
+          cache: !streaming,
+        }),
+      [text, breaks, fileChips, showLinkUrls, streaming]
     );
   const copyLabel = t("common.copy");
   const copiedLabel = t("common.copied");

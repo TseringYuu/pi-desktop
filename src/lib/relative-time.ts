@@ -56,11 +56,18 @@ export function formatCost(cost: number | null | undefined): string {
 
 export function shortenPath(fullPath: string): string {
   if (!fullPath) return "";
-  return fullPath.replace(/^\/Users\/[^/]+/, "~").replace(/^\/home\/[^/]+/, "~");
+  return fullPath
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^\/home\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/i, "~");
 }
 
 export function basename(fullPath: string): string {
-  const clean = fullPath.replace(/\/+$/, "");
-  const parts = clean.split("/");
+  if (!fullPath) return "";
+  const clean = fullPath.replace(/[\\/]+$/, "");
+  if (!clean || /^[A-Za-z]:$/.test(clean)) {
+    return fullPath;
+  }
+  const parts = clean.split(/[\\/]/);
   return parts[parts.length - 1] || fullPath;
 }

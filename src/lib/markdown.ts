@@ -145,29 +145,71 @@ const piFileMentionExtension: TokenizerAndRendererExtension = {
   name: "piFileMention",
   level: "inline",
   start(src: string) {
-    let idx = src.indexOf("@");
-    while (idx !== -1) {
-      if (idx === 0 || MENTION_BOUNDARY_BEFORE_RE.test(src[idx - 1])) {
-        if (matchFileMentionAtStart(src.slice(idx))) {
-          return idx;
+    const len = src.length;
+    let i = 0;
+    while (i < len) {
+      const ch = src[i];
+      if (ch === "`") {
+        if (src.startsWith("```", i)) {
+          const close = src.indexOf("```", i + 3);
+          i = close === -1 ? len : close + 3;
+          continue;
+        }
+        const close = src.indexOf("`", i + 1);
+        if (close !== -1 && !src.slice(i + 1, close).includes("\n")) {
+          i = close + 1;
+          continue;
         }
       }
-      idx = src.indexOf("@", idx + 1);
+      const atBoundary = i === 0 || MENTION_BOUNDARY_BEFORE_RE.test(src[i - 1]);
+      if (atBoundary) {
+        if (/^(?:https?:|ftp:|mailto:)/i.test(src.slice(i, i + 8))) {
+          while (i < len && !/\s/.test(src[i])) i += 1;
+          continue;
+        }
+        if (ch === "@" && matchFileMentionAtStart(src.slice(i), { allowPlain: false })) {
+          return i;
+        }
+        if (
+          ch === '"' &&
+          matchFileMentionAtStart(src.slice(i), { allowPlain: true })
+        ) {
+          return i;
+        }
+        if (
+          ch !== "@" &&
+          ch !== '"' &&
+          ch !== "[" &&
+          !(i >= 2 && src[i - 1] === "(" && src[i - 2] === "]")
+        ) {
+          const plain = matchFileMentionAtStart(src.slice(i), { allowPlain: true });
+          // For inline Markdown rendering without `@`, require a path separator (`/`, `\`)
+          // so ordinary bare filenames or prose don't unexpectedly turn into inline chips.
+          if (plain && /[\\/]/.test(plain.path)) {
+            return i;
+          }
+        }
+      }
+      i += 1;
     }
     return -1;
   },
   tokenizer(src: string, tokens) {
-    if (!src.startsWith("@")) return undefined;
-    // Guard against mid-word `@` (e.g. `user@example.ts`) when Marked sliced right before `@`
+    // Guard against mid-word matches or Markdown link targets `](path)`
     const prev = tokens[tokens.length - 1];
     if (prev && prev.type === "text" && prev.raw.length > 0) {
+      if (prev.raw.endsWith("](")) return undefined;
       const lastChar = prev.raw[prev.raw.length - 1];
       if (!MENTION_BOUNDARY_BEFORE_RE.test(lastChar)) {
         return undefined;
       }
     }
-    const matched = matchFileMentionAtStart(src);
+    const isLegacyAt = src.startsWith("@");
+    const matched = matchFileMentionAtStart(src, { allowPlain: !isLegacyAt });
     if (!matched) return undefined;
+    if (!isLegacyAt && !src.startsWith('"') && !/[\\/]/.test(matched.path)) {
+      return undefined;
+    }
     const token: PiFileMentionToken = {
       type: "piFileMention",
       raw: matched.raw,
@@ -188,7 +230,30 @@ const piFileMentionExtension: TokenizerAndRendererExtension = {
   },
 };
 
-function createMarkedInstance(breaks: boolean, fileChips: boolean): Marked {
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function formatLinkTargetSuffix(labelHtml: string, rawHref: string): string {
+  if (!rawHref) return "";
+  const plainLabel = stripHtmlTags(labelHtml).trim();
+  if (plainLabel === rawHref || `mailto:${plainLabel}` === rawHref) {
+    return "";
+  }
+  return `<span class="pi-markdown-link-url"> (${escapeHtml(rawHref)})</span>`;
+}
+
+function createMarkedInstance(
+  breaks: boolean,
+  fileChips: boolean,
+  showLinkUrls: boolean
+): Marked {
   const renderer = new Marked().defaults.renderer ?? undefined;
   const instance = new Marked({
     gfm: true,
@@ -250,18 +315,24 @@ function createMarkedInstance(breaks: boolean, fileChips: boolean): Marked {
       link({ href, title, text }: { href: string; title?: string | null; text: string }) {
         const raw = (href || "").trim();
         const safeTitle = title ? ` title="${escapeHtml(title)}"` : "";
+        const targetSuffix = showLinkUrls ? formatLinkTargetSuffix(text, raw) : "";
         if (/^(https?:|mailto:)/i.test(raw)) {
           const safeHref = escapeHtml(raw);
-          return `<a href="${safeHref}"${safeTitle} target="_blank" rel="noopener noreferrer" data-external-link="${safeHref}">${text}</a>`;
+          return `<a href="${safeHref}"${safeTitle} target="_blank" rel="noopener noreferrer" data-external-link="${safeHref}">${text}</a>${targetSuffix}`;
         }
         const localFile = parseMarkdownFileHref(raw);
         if (localFile) {
           const lineAttr = localFile.lineSpec
             ? ` data-file-line="${escapeHtml(localFile.lineSpec)}"`
             : "";
-          return `<a href="#"${safeTitle} data-file-link="${escapeHtml(localFile.path)}"${lineAttr}>${text}</a>`;
+          return `<a href="#"${safeTitle} data-file-link="${escapeHtml(localFile.path)}"${lineAttr}>${text}</a>${targetSuffix}`;
         }
-        return `<a href="#"${safeTitle}>${text}</a>`;
+        // Pi 1.11.0: unopenable links render as plain text (never a dead clickable link; unsafe URIs stay neutralized)
+        if (/^(?:javascript|vbscript|data):/i.test(raw)) {
+          return text;
+        }
+        const fallbackSuffix = raw ? formatLinkTargetSuffix(text, raw) : "";
+        return `${text}${fallbackSuffix}`;
       },
       image({ href, title, text }: { href: string; title?: string | null; text: string }) {
         const rawHref = (href || "").trim();
@@ -287,47 +358,80 @@ function createMarkedInstance(breaks: boolean, fileChips: boolean): Marked {
   return instance;
 }
 
-const markedStandard = createMarkedInstance(false, false);
-const markedWithBreaks = createMarkedInstance(true, false);
-const markedStandardFileChips = createMarkedInstance(false, true);
-const markedWithBreaksFileChips = createMarkedInstance(true, true);
+const markedInstances = new Map<string, Marked>();
+function getMarkedInstance(
+  breaks: boolean,
+  fileChips: boolean,
+  showLinkUrls: boolean
+): Marked {
+  const key = `${breaks ? "b" : "n"}${fileChips ? "f" : ""}${showLinkUrls ? "u" : ""}`;
+  let instance = markedInstances.get(key);
+  if (!instance) {
+    instance = createMarkedInstance(breaks, fileChips, showLinkUrls);
+    markedInstances.set(key, instance);
+  }
+  return instance;
+}
 
-// Bounded LRU cache so virtualized scrolling & fast minimap scrubbing never re-run
-// synchronous marked + highlight.js parses on previously rendered messages.
-const MARKDOWN_CACHE_LIMIT = 600;
+// Bounded LRU cache (capped by both entry count AND total char footprint) so
+// virtualized scrolling & fast minimap scrubbing never re-run synchronous parses
+// while huge thinking/assistant blocks can never balloon JS heap memory.
+const MARKDOWN_CACHE_LIMIT = 400;
+const MARKDOWN_CACHE_MAX_CHARS = 1_500_000;
 const markdownCache = new Map<string, string>();
+let markdownCacheChars = 0;
 
 export function renderMarkdown(
   source: string,
-  options?: { breaks?: boolean; fileChips?: boolean }
+  options?: {
+    breaks?: boolean;
+    fileChips?: boolean;
+    showLinkUrls?: boolean;
+    cache?: boolean;
+  }
 ): string {
   if (!source) return "";
   const breaks = Boolean(options?.breaks);
   const fileChips = Boolean(options?.fileChips);
-  const cacheKey = `${breaks ? "b" : "n"}${fileChips ? "f" : ""}:${source}`;
-  const cached = markdownCache.get(cacheKey);
-  if (cached !== undefined) {
-    // Refresh recency (LRU)
-    markdownCache.delete(cacheKey);
-    markdownCache.set(cacheKey, cached);
-    return cached;
-  }
+  const showLinkUrls = Boolean(options?.showLinkUrls);
+  const useCache = options?.cache !== false;
+  const cacheKey = useCache
+    ? `${breaks ? "b" : "n"}${fileChips ? "f" : ""}${showLinkUrls ? "u" : ""}:${source}`
+    : "";
 
-  const instance = fileChips
-    ? breaks
-      ? markedWithBreaksFileChips
-      : markedStandardFileChips
-    : breaks
-    ? markedWithBreaks
-    : markedStandard;
-  const html = instance.parse(source, { async: false }) as string;
-
-  if (markdownCache.size >= MARKDOWN_CACHE_LIMIT) {
-    const oldestKey = markdownCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      markdownCache.delete(oldestKey);
+  if (useCache) {
+    const cached = markdownCache.get(cacheKey);
+    if (cached !== undefined) {
+      // Refresh recency (LRU)
+      markdownCache.delete(cacheKey);
+      markdownCache.set(cacheKey, cached);
+      return cached;
     }
   }
-  markdownCache.set(cacheKey, html);
+
+  const instance = getMarkedInstance(breaks, fileChips, showLinkUrls);
+  const html = instance.parse(source, { async: false }) as string;
+
+  if (useCache) {
+    const entrySize = cacheKey.length + html.length;
+    if (entrySize <= MARKDOWN_CACHE_MAX_CHARS / 2) {
+      while (
+        markdownCache.size >= MARKDOWN_CACHE_LIMIT ||
+        markdownCacheChars + entrySize > MARKDOWN_CACHE_MAX_CHARS
+      ) {
+        const oldest = markdownCache.entries().next().value as
+          | [string, string]
+          | undefined;
+        if (!oldest) break;
+        markdownCache.delete(oldest[0]);
+        markdownCacheChars = Math.max(
+          0,
+          markdownCacheChars - (oldest[0].length + oldest[1].length)
+        );
+      }
+      markdownCache.set(cacheKey, html);
+      markdownCacheChars += entrySize;
+    }
+  }
   return html;
 }

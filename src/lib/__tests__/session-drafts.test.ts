@@ -16,6 +16,11 @@ import { buildComposerFileAttachment } from "../file-mentions";
 import { emptyComposerHistory } from "../composer-history";
 import { backend, type SessionSummary } from "../tauri";
 import { usePiStore } from "../../store/usePiStore";
+import {
+  loadPersistedLastSession,
+  resolveStartupSessionTarget,
+  savePersistedLastSession,
+} from "../../store/preferences";
 import type { PiModel, RpcSessionState, ThinkingLevel } from "../../protocol/pi-rpc";
 
 const MODEL_ASTRA: PiModel = {
@@ -482,5 +487,178 @@ describe("usePiStore per-session & new-session drafts", () => {
     await usePiStore.getState().deleteSession(SESSION_A.path);
     expect(usePiStore.getState().sessionDrafts[keyA]).toBeUndefined();
     expect(usePiStore.getState().composerText).toBe("");
+  });
+
+  it("batch-deletes all sessions of a workspace, cleans their drafts, and refreshes once", async () => {
+    await usePiStore.getState().openSession(SESSION_A);
+    usePiStore.getState().setComposerText("Draft A before workspace archive");
+    await usePiStore.getState().openSession(SESSION_B);
+    usePiStore.getState().setComposerText("Draft B before workspace archive");
+
+    const keyA = getSessionDraftKeyForSummary(SESSION_A);
+    const keyB = getSessionDraftKeyForSummary(SESSION_B);
+    expect(usePiStore.getState().sessionDrafts[keyA]?.text).toBe(
+      "Draft A before workspace archive"
+    );
+    expect(usePiStore.getState().sessionDrafts[keyB]?.text).toBe(
+      "Draft B before workspace archive"
+    );
+
+    const deleteSpy = vi.spyOn(backend, "deleteSession").mockResolvedValue(undefined);
+    const refreshMock = usePiStore.getState().refreshSessions as unknown as ReturnType<typeof vi.fn>;
+    refreshMock.mockClear();
+
+    await usePiStore
+      .getState()
+      .deleteSessions([SESSION_A.path, SESSION_B.path], "workspace");
+
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+    expect(deleteSpy).toHaveBeenCalledWith(SESSION_A.path);
+    expect(deleteSpy).toHaveBeenCalledWith(SESSION_B.path);
+    // Refreshed immediately after batch delete + once after startNewSession respawn (never N times per session)
+    expect(refreshMock).toHaveBeenCalledTimes(2);
+    expect(usePiStore.getState().sessionDrafts[keyA]).toBeUndefined();
+    expect(usePiStore.getState().sessionDrafts[keyB]).toBeUndefined();
+    expect(usePiStore.getState().composerText).toBe("");
+    const latestToast = usePiStore.getState().toasts.at(-1);
+    expect(latestToast?.message).toContain("workspace");
+    expect(latestToast?.message).toContain("2");
+  });
+
+  it("switches UI optimistically to target session before switch_session RPC settles and handles rapid switches cleanly", async () => {
+    const SESSION_A2: SessionSummary = {
+      ...SESSION_B,
+      id: "sess-a2",
+      path: "/tmp/sessions/sess-a2.jsonl",
+      cwd: "/ws/alpha",
+      name: "Session A2",
+    };
+    usePiStore.setState({ sessions: [SESSION_A, SESSION_A2, SESSION_B] });
+
+    await usePiStore.getState().openSession(SESSION_A);
+    usePiStore.getState().setComposerText("Draft A");
+
+    const prevSendRpc = usePiStore.getState().sendRpc;
+    const resolvers: Array<() => void> = [];
+    usePiStore.setState({
+      sendRpc: vi.fn((command: Record<string, unknown>, timeout?: number, rid?: number | null) => {
+        if (command.type === "switch_session") {
+          return new Promise<{ cancelled: boolean }>((resolve) => {
+            resolvers.push(() => {
+              void prevSendRpc(command as never, timeout, rid).then(() =>
+                resolve({ cancelled: false })
+              );
+            });
+          });
+        }
+        return prevSendRpc(command as never, timeout, rid);
+      }) as unknown as typeof prevSendRpc,
+    });
+
+    // Start opening same-cwd SESSION_A2 (switch_session RPC stays pending)
+    const openA2 = usePiStore.getState().openSession(SESSION_A2);
+
+    // Immediately (0ms, before switch_session resolves): UI already switched to A2 with loading state
+    expect(usePiStore.getState().loadingSession?.path).toBe(SESSION_A2.path);
+    expect(usePiStore.getState().messages).toEqual([]);
+    expect(usePiStore.getState().composerText).toBe("");
+    // Outgoing draft A was persisted cleanly
+    expect(
+      usePiStore.getState().sessionDrafts[getSessionDraftKeyForSummary(SESSION_A)]?.text
+    ).toBe("Draft A");
+
+    // User starts typing draft A2 while A2 is still loading -> saved under A2, and submitInput is safely guarded
+    usePiStore.getState().setComposerText("Typing while A2 loads");
+    await usePiStore.getState().submitInput();
+    expect(usePiStore.getState().composerText).toBe("Typing while A2 loads");
+
+    // Rapid switch back to SESSION_A before A2's switch_session finishes
+    const openA = usePiStore.getState().openSession(SESSION_A);
+    expect(usePiStore.getState().loadingSession?.path).toBe(SESSION_A.path);
+    expect(usePiStore.getState().composerText).toBe("Draft A");
+    expect(
+      usePiStore.getState().sessionDrafts[getSessionDraftKeyForSummary(SESSION_A2)]?.text
+    ).toBe("Typing while A2 loads");
+
+    // Resolve stale A2 first -> must NOT clear loadingSession or overwrite A
+    expect(resolvers).toHaveLength(2);
+    resolvers[0]();
+    await openA2;
+    expect(usePiStore.getState().loadingSession?.path).toBe(SESSION_A.path);
+
+    // Resolve A -> completes cleanly and clears loadingSession
+    resolvers[1]();
+    await openA;
+    expect(usePiStore.getState().loadingSession).toBeNull();
+    expect(usePiStore.getState().sessionState?.sessionFile).toBe(SESSION_A.path);
+    expect(usePiStore.getState().composerText).toBe("Draft A");
+  });
+
+  it("persists the last opened session and resolves startup restoration accurately", async () => {
+    // 1. Opening a session writes its pointer to localStorage
+    await usePiStore.getState().openSession(SESSION_A);
+    const saved = loadPersistedLastSession();
+    expect(saved).toEqual({
+      mode: "session",
+      path: SESSION_A.path,
+      id: SESSION_A.id,
+      cwd: SESSION_A.cwd,
+    });
+
+    // 2. Startup resolver reopens exact saved session even if another session is newer
+    const resolvedExact = resolveStartupSessionTarget({
+      savedTarget: saved,
+      allSessions: [SESSION_B, SESSION_A],
+      hasNewSessionDraft: false,
+      savedCwd: "/ws/beta",
+      visibleWorkspaces: ["/ws/beta", "/ws/alpha"],
+      defaultCwd: "/ws/default",
+    });
+    expect(resolvedExact.session?.path).toBe(SESSION_A.path);
+    expect(resolvedExact.cwd).toBe(SESSION_A.cwd);
+
+    // 3. When no saved target exists (or saved session was deleted externally), falls back to newest session
+    const resolvedFallback = resolveStartupSessionTarget({
+      savedTarget: { mode: "session", path: "/tmp/deleted.jsonl", cwd: "/ws/gone" },
+      allSessions: [SESSION_B, SESSION_A],
+      hasNewSessionDraft: false,
+      savedCwd: null,
+      visibleWorkspaces: ["/ws/beta"],
+      defaultCwd: "/ws/default",
+    });
+    expect(resolvedFallback.session?.path).toBe(SESSION_B.path);
+    expect(resolvedFallback.cwd).toBe(SESSION_B.cwd);
+
+    // 4. Explicit New Session with unsent draft is preserved across restart
+    savePersistedLastSession({ mode: "new", cwd: "/ws/beta" });
+    const resolvedNewDraft = resolveStartupSessionTarget({
+      savedTarget: loadPersistedLastSession(),
+      allSessions: [SESSION_B, SESSION_A],
+      hasNewSessionDraft: true,
+      newSessionDraftCwd: "/ws/beta",
+      savedCwd: "/ws/alpha",
+      visibleWorkspaces: ["/ws/alpha", "/ws/beta"],
+      defaultCwd: "/ws/default",
+    });
+    expect(resolvedNewDraft.session).toBeNull();
+    expect(resolvedNewDraft.cwd).toBe("/ws/beta");
+
+    // 5. confirmAppExit saves draft + session pointer and invokes backend.confirmAppExit
+    await usePiStore.getState().openSession(SESSION_B);
+    usePiStore.getState().setComposerText("Unsent note before quit");
+    const confirmExitSpy = vi
+      .spyOn(backend, "confirmAppExit")
+      .mockResolvedValue(undefined);
+    await usePiStore.getState().confirmAppExit();
+    expect(confirmExitSpy).toHaveBeenCalledTimes(1);
+    expect(loadPersistedLastSession()).toEqual({
+      mode: "session",
+      path: SESSION_B.path,
+      id: SESSION_B.id,
+      cwd: SESSION_B.cwd,
+    });
+    expect(
+      usePiStore.getState().sessionDrafts[getSessionDraftKeyForSummary(SESSION_B)]?.text
+    ).toBe("Unsent note before quit");
   });
 });
