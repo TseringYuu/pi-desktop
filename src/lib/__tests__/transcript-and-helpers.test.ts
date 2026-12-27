@@ -133,6 +133,20 @@ describe("UI helpers, i18n & session organization", () => {
       "登录到 Radius："
     );
     expect(
+      localizeOAuthText(
+        "zh-CN",
+        "Your Google AI Ultra plan sign-in is no longer valid. Please sign in again."
+      )
+    ).toBe("Google AI Ultra 套餐登录状态已失效，请重新登录。");
+    expect(
+      localizeOAuthText(
+        "en",
+        "Your Google AI Ultra plan sign-in is no longer valid. Please sign in again."
+      )
+    ).toBe(
+      "Your Google AI Ultra plan sign-in is no longer valid. Please sign in again."
+    );
+    expect(
       localizeProviderName("zh-CN", "OpenAI Codex (ChatGPT Account)")
     ).toBe("OpenAI Codex（ChatGPT 账号）");
     expect(localizeQuotaText("zh-CN", "7d 95%")).toBe("7天 95%");

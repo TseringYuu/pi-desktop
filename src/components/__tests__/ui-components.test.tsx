@@ -13,6 +13,7 @@ import { ChatView } from "../ChatView";
 import { Composer } from "../Composer";
 import { ModelThinkingControl } from "../ModelThinkingControl";
 import { SettingsModal } from "../Modals/SettingsModal";
+import { AuthModal } from "../Modals/AuthModal";
 import { ResumeModal } from "../Modals/SessionModals";
 import { ConfirmDialog } from "../Modals/ConfirmDialog";
 import { PiInstallOverlay } from "../PiInstallOverlay";
@@ -1526,9 +1527,9 @@ describe("Core UI & Accessibility components", () => {
       },
       piUpdateLastCheckedAt: Date.now(),
       piUpdateStatus: {
-        currentVersion: "1.11.0",
-        compatVersion: "1.11.0",
-        latestVersion: "1.11.0",
+        currentVersion: "1.12.0",
+        compatVersion: "1.12.0",
+        latestVersion: "1.12.0",
         releaseNote: null,
         hasUpdate: false,
         isOlderThanCompat: false,
@@ -1555,6 +1556,69 @@ describe("Core UI & Accessibility components", () => {
         updateSettings: prevUpdate,
         checkPiUpdate: prevCheckPi,
       });
+    }
+  });
+
+  it("prefers trusted verificationUriComplete for Pi 1.12.0 OAuth device_code events", async () => {
+    let oauthListener: ((raw: string) => void) | undefined;
+    const onOAuthSpy = vi
+      .spyOn(backend, "onOAuthEvent")
+      .mockImplementation(async (cb) => {
+        oauthListener = cb;
+        return () => {};
+      });
+    const loadCustomSpy = vi
+      .spyOn(backend, "loadCustomProviders")
+      .mockResolvedValue([]);
+    const cancelSpy = vi
+      .spyOn(backend, "cancelOAuthLogin")
+      .mockResolvedValue(undefined);
+    const copySpy = vi.spyOn(backend, "copyText").mockResolvedValue(undefined);
+    const openSpy = vi
+      .spyOn(backend, "openExternalUrl")
+      .mockResolvedValue(undefined);
+
+    try {
+      render(
+        <AuthModal initialProvider="radius" mode="login" onClose={() => {}} />
+      );
+      await waitFor(() => expect(oauthListener).toBeDefined());
+
+      act(() => {
+        oauthListener!(
+          JSON.stringify({
+            type: "device_code",
+            verificationUri: "https://radius.example/device",
+            verificationUriComplete:
+              "https://radius.example/device?user_code=ABCD-EFGH",
+            userCode: "ABCD-EFGH",
+          })
+        );
+      });
+
+      expect(copySpy).toHaveBeenCalledWith("ABCD-EFGH");
+      expect(openSpy).toHaveBeenCalledWith(
+        "https://radius.example/device?user_code=ABCD-EFGH"
+      );
+
+      act(() => {
+        oauthListener!(
+          JSON.stringify({
+            type: "device_code",
+            verificationUri: "https://radius.example/device",
+            verificationUriComplete: "javascript:alert(1)",
+            userCode: "SAFE-CODE",
+          })
+        );
+      });
+
+      expect(openSpy).toHaveBeenLastCalledWith("https://radius.example/device");
+    } finally {
+      onOAuthSpy.mockRestore();
+      loadCustomSpy.mockRestore();
+      cancelSpy.mockRestore();
+      copySpy.mockRestore();
+      openSpy.mockRestore();
     }
   });
 });

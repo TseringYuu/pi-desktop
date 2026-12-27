@@ -10,7 +10,7 @@
  *   Args: <pi-package-dir> <provider-id>
  *   stdout events:
  *     {"type":"auth_url","url":"...","instructions":"..."}
- *     {"type":"device_code","verificationUri":"...","userCode":"..."}
+ *     {"type":"device_code","verificationUri":"...","verificationUriComplete":"...","userCode":"..."}
  *     {"type":"select","id":"...","message":"...","options":[{"id":"...","label":"..."}]}
  *     {"type":"prompt","id":"...","promptType":"text"|"manual_code","message":"...","placeholder":"..."}
  *     {"type":"progress","message":"..."}
@@ -70,6 +70,18 @@ process.stdin.on("data", (chunk) => {
     }
   }
 });
+
+function trustedHttpUrl(raw) {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function waitForPromptResponse(payload, signal) {
   if (signal?.aborted) {
@@ -154,9 +166,11 @@ async function main() {
             instructions: String(event.instructions || ""),
           });
         } else if (event.type === "device_code") {
+          const verificationUriComplete = trustedHttpUrl(event.verificationUriComplete);
           emit({
             type: "device_code",
             verificationUri: String(event.verificationUri || ""),
+            ...(verificationUriComplete ? { verificationUriComplete } : {}),
             userCode: String(event.userCode || ""),
           });
         } else if (event.type === "info") {

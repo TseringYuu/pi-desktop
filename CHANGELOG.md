@@ -2,6 +2,15 @@
 
 All notable changes to `pi desktop` are documented in this file.
 
+## [1.12.0] — 2026-12-26 (Pi CLI 1.12.0 Compatibility)
+
+### Added
+- **Pi CLI 1.12.0 Exact Compatibility**: Bumped `piCompatVersion` and verified live against `@earendil-works/pi-coding-agent@1.12.0` (including newly added GitHub Copilot **Claude Opus 5.6 / Sonnet 5.6** models, updated `semver@7.8.6` ReDoS fix, and `bash` tool exit-time accuracy fix `#11613`).
+- **Radius Device-Code `verificationUriComplete` Support**: Forwarded trusted `http(s):` `verificationUriComplete` URLs through `pi-oauth-helper.mjs` and preferred them in `AuthModal` when opening device authorization links (while keeping `userCode` copy/display and falling back safely to `verificationUri`).
+
+### Changed
+- **Google AI Ultra Expired Sign-In Localization**: Aligned `localizeOAuthText` with Pi CLI 1.12.0's updated error wording (`"Your Google AI Ultra plan sign-in is no longer valid. Please sign in again."`).
+
 ## [1.11.0] — 2026-12-22 (Pi CLI 1.11.0 Compatibility)
 
 ### Added

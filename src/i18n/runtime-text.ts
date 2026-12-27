@@ -67,9 +67,11 @@ const OAUTH_EXACT_ZH: Record<string, string> = {
   "Kimi Code device authorization expired. Please restart login.":
     "Kimi Code 设备授权已过期，请重新登录。",
 
-  // Google AI Ultra (Pi 1.9.0)
+  // Google AI Ultra (Pi 1.9.0 / 1.12.0)
   "Google AI Ultra plan connected": "Google AI Ultra 套餐已连接",
   "Google AI Ultra login cancelled": "Google AI Ultra 登录已取消",
+  "Your Google AI Ultra plan sign-in is no longer valid. Please sign in again.":
+    "Google AI Ultra 套餐登录状态已失效，请重新登录。",
 
   // Generic helper errors
   "Login cancelled": "登录已取消",

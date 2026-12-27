@@ -1,6 +1,6 @@
 [package]
 name = "pi-desktop"
-version = "1.11.0"
+version = "1.12.0"
 description = "Unofficial minimalist open-source desktop client for Pi Coding Agent"
 authors = ["Tsering Yuu"]
 license = "MIT"

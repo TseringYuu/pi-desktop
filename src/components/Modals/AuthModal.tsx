@@ -42,12 +42,30 @@ interface OAuthSelectOption {
   label: string;
 }
 
+function trustedHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:"
+      ? parsed.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 interface OAuthState {
   running: boolean;
   provider: string;
   authUrl: string | null;
   instructions: string;
-  deviceCode: { verificationUri: string; userCode: string } | null;
+  deviceCode: {
+    verificationUri: string;
+    verificationUriComplete?: string;
+    userCode: string;
+  } | null;
   selectPrompt: { id: string; message: string; options: OAuthSelectOption[] } | null;
   progress: string;
   promptId: string | null;
@@ -220,14 +238,16 @@ export const AuthModal: React.FC<{
             if (url) void backend.openExternalUrl(url);
           } else if (ev.type === "device_code") {
             const verificationUri = String(ev.verificationUri ?? "");
+            const verificationUriComplete = trustedHttpUrl(ev.verificationUriComplete);
             const userCode = String(ev.userCode ?? "");
+            const openUrl = verificationUriComplete ?? verificationUri;
             setOAuth((s) => ({
               ...s,
-              deviceCode: { verificationUri, userCode },
+              deviceCode: { verificationUri, verificationUriComplete, userCode },
               progress: t("providers.oauthDevicePrompt"),
             }));
             if (userCode) void backend.copyText(userCode);
-            if (verificationUri) void backend.openExternalUrl(verificationUri);
+            if (openUrl) void backend.openExternalUrl(openUrl);
           } else if (ev.type === "select") {
             const opts = Array.isArray(ev.options)
               ? ev.options.map((o: Record<string, unknown>) => ({
@@ -836,8 +856,16 @@ export const AuthModal: React.FC<{
                   <div className="flex items-center gap-2 text-[11.5px]">
                     <button
                       type="button"
-                      data-context-link={oauth.deviceCode!.verificationUri}
-                      onClick={() => void backend.openExternalUrl(oauth.deviceCode!.verificationUri)}
+                      data-context-link={
+                        oauth.deviceCode!.verificationUriComplete ??
+                        oauth.deviceCode!.verificationUri
+                      }
+                      onClick={() =>
+                        void backend.openExternalUrl(
+                          oauth.deviceCode!.verificationUriComplete ??
+                            oauth.deviceCode!.verificationUri
+                        )
+                      }
                       className="inline-flex items-center gap-1 rounded px-2 py-1 border-none cursor-pointer"
                       style={{ background: "var(--bg-elevated)", color: "var(--text-primary)" }}
                     >

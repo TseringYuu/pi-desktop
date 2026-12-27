@@ -113,6 +113,7 @@ if [ "$CREATE_DMG" = "1" ] && [ -d "$APP_PATH" ]; then
       --password "$APPLE_APP_PASSWORD" \
       --wait
     xcrun stapler staple "$APP_PATH"
+    xcrun stapler validate "$APP_PATH"
     rm -f "$NOTARY_ZIP"
   fi
 
@@ -136,6 +137,7 @@ if [ "$CREATE_DMG" = "1" ] && [ -d "$APP_PATH" ]; then
       --password "$APPLE_APP_PASSWORD" \
       --wait
     xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
   fi
 
   tar -czf "$TAR_PATH" -C "$BUNDLE_ROOT/macos" "pi desktop.app"

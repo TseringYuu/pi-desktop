@@ -9,7 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-pub const PI_COMPAT_VERSION: &str = "1.11.0";
+pub const PI_COMPAT_VERSION: &str = "1.12.0";
 const PI_PACKAGE_NAME: &str = "@earendil-works/pi-coding-agent";
 const PI_LATEST_VERSION_URL: &str = "https://pi.dev/api/latest-version";
 const PI_NPM_FALLBACK_URLS: &[&str] = &[
