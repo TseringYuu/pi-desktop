@@ -15,7 +15,7 @@
 [![Supports Pi CLI](https://img.shields.io/badge/Supports%20Pi%20CLI-v1.12.0-3b82f6.svg)](https://pi.dev)
 [![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#download--install)
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Website](https://pi-desktop.aiware.store)
 
 </div>
 
@@ -29,15 +29,9 @@
 
 ## Download & Install
 
-- **macOS (Apple Silicon / Intel)**: Download the `.dmg` installer (with `SHA256SUMS.txt` checksums) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
+- **macOS (Apple Silicon / Intel)**: Download the Developer ID signed & Apple-notarized `.dmg` installer (with `SHA256SUMS.txt` checksums) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
 - **Out of the box**: Automatically detects local [**Pi CLI**](https://pi.dev) on first launch; if not installed yet, automatically installs the official Pi CLI and required runtime with zero manual setup.
 - **Windows & Linux (Community / Experimental)**: `pi desktop` launches first on macOS. Cross-platform Rust/Tauri foundations, CI checks, and build scripts for Windows and Linux are already in the repository — community testing, packaging, and PRs are warmly welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-> Before Apple notarization is enabled, if macOS Gatekeeper warns on first launch, run:
->
-> ```bash
-> xattr -cr "/Applications/pi desktop.app"
-> ```
 
 <details>
 <summary>Build from source (macOS / Windows / Linux)</summary>

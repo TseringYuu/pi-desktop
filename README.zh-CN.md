@@ -15,7 +15,7 @@
 [![支持 Pi CLI](https://img.shields.io/badge/%E6%94%AF%E6%8C%81%20Pi%20CLI-v1.12.0-3b82f6.svg)](https://pi.dev)
 [![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#下载与安装)
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [官网](https://pi-desktop.aiware.store/zh/)
 
 </div>
 
@@ -29,15 +29,9 @@
 
 ## 下载与安装
 
-- **macOS（Apple Silicon / Intel）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载 `.dmg` 安装包（附 `SHA256SUMS.txt` 校验）即可使用。
+- **macOS（Apple Silicon / Intel）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载已通过 Apple Developer ID 签名与公证的 `.dmg` 安装包（附 `SHA256SUMS.txt` 校验）即可直接打开使用。
 - **开箱即用**：首次启动时自动检测本机是否已安装 [**Pi CLI**](https://pi.dev)；若尚未安装，将自动为你安装官方 Pi CLI 及所需运行时，无需手动配置环境。
 - **Windows / Linux（实验性 · 欢迎社区共建）**：当前首发正式支持 macOS；仓库已内置 Windows 与 Linux 的跨平台构建脚本与 CI 校验，非常欢迎社区开发者共同完善 Windows 与 Linux 的适配、签名与打包生态，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-> macOS 公证接入前，首次打开如遇 Gatekeeper 提示，执行以下命令放行：
->
-> ```bash
-> xattr -cr "/Applications/pi desktop.app"
-> ```
 
 <details>
 <summary>从源码构建（macOS / Windows / Linux）</summary>
