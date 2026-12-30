@@ -86,4 +86,12 @@ See [docs/desktop-sdk.md](docs/desktop-sdk.md) for the full API reference, or co
 
 `pi desktop` is an independent, unofficial community open-source project and is not affiliated with Mario Zechner or Earendil Works. Heartfelt tribute to [**Pi**](https://github.com/earendil-works/pi) ([pi.dev](https://pi.dev)) for its restrained, transparent, and deeply extensible coding agent experience.
 
+---
+
+## Community
+
+- [LINUX DO](https://linux.do) — A community for discussion, sharing, and collaboration
+
+---
+
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE) © 2026 Tsering Yuu

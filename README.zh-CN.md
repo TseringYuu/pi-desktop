@@ -86,4 +86,12 @@ pnpm install
 
 `pi desktop` 是一个独立的非官方社区开源项目，与 Mario Zechner 或 Earendil Works 无官方隶属关系。衷心致敬 [**Pi**](https://github.com/earendil-works/pi)（[pi.dev](https://pi.dev)）带来的克制、透明与高度可扩展的编程代理体验。
 
+---
+
+## 社区与友链
+
+- [LINUX DO](https://linux.do) — 新一代综合社区，讨论、分享、共建
+
+---
+
 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [MIT License](LICENSE) © 2026 Tsering Yuu
