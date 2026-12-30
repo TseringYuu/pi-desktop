@@ -299,6 +299,79 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     })
 }
 
+// Only a provisional identity for restoring an explicit target; never use header
+// timestamps for recency. The background snapshot supplies the full summary.
+pub fn startup_session_header(root: &Path, requested: &str) -> Option<SessionSummary> {
+    let path = Path::new(requested);
+    let relative = path.strip_prefix(root).ok()?;
+    if path.extension()?.to_str()? != "jsonl" || !(1..=2).contains(&relative.components().count()) {
+        return None;
+    }
+    // Resolve by exact directory entry, not by opening a path supplied by the webview.
+    let mut actual = root.to_path_buf();
+    for part in relative.components() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        let entry = fs::read_dir(&actual)
+            .ok()?
+            .flatten()
+            .find(|e| e.file_name() == name)?;
+        if entry.file_type().ok()?.is_symlink() {
+            return None;
+        }
+        actual = entry.path();
+    }
+    if actual.to_str()? != requested
+        || !actual.is_file()
+        || !actual
+            .canonicalize()
+            .ok()?
+            .starts_with(root.canonicalize().ok()?)
+    {
+        return None;
+    }
+    read_startup_header(fs::File::open(&actual).ok()?, requested)
+}
+
+fn read_startup_header(input: impl std::io::Read, path: &str) -> Option<SessionSummary> {
+    const LIMIT: u64 = 64 * 1024;
+    let mut line = String::new();
+    let bytes = BufReader::new(input.take(LIMIT + 1))
+        .read_line(&mut line)
+        .ok()?;
+    if bytes as u64 > LIMIT {
+        return None;
+    }
+    let header: Value = serde_json::from_str(&line).ok()?;
+    let id = header.get("id")?.as_str()?;
+    let cwd = header.get("cwd")?.as_str()?;
+    if header.get("type")? != "session" || id.is_empty() || cwd.is_empty() {
+        return None;
+    }
+    let created_at = header
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Some(SessionSummary {
+        id: id.into(),
+        path: path.into(),
+        cwd: cwd.into(),
+        name: None,
+        first_message: String::new(),
+        last_message: None,
+        message_count: 0,
+        tool_call_count: 0,
+        created_at: created_at.into(),
+        updated_at: parse_rfc3339_ms(created_at).unwrap_or_default(),
+        parent_session: header
+            .get("parentSession")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        last_model: None,
+    })
+}
+
 pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
     let root = get_sessions_root();
     if !root.is_dir() {
@@ -355,16 +428,35 @@ pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
     results
 }
 
-pub fn list_known_workspaces() -> Vec<String> {
-    let sessions = list_sessions(None);
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSnapshot {
+    pub sessions: Vec<SessionSummary>,
+    pub workspaces: Vec<String>,
+}
+
+fn workspaces_from_sessions(sessions: &[SessionSummary]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut workspaces = Vec::new();
     for s in sessions {
-        if !s.cwd.is_empty() && Path::new(&s.cwd).is_dir() && seen.insert(s.cwd.clone()) {
-            workspaces.push(s.cwd);
+        if !s.cwd.is_empty() && seen.insert(&s.cwd) && Path::new(&s.cwd).is_dir() {
+            workspaces.push(s.cwd.clone());
         }
     }
     workspaces
+}
+
+pub fn list_session_snapshot() -> SessionSnapshot {
+    let sessions = list_sessions(None);
+    let workspaces = workspaces_from_sessions(&sessions);
+    SessionSnapshot {
+        sessions,
+        workspaces,
+    }
+}
+
+pub fn list_known_workspaces() -> Vec<String> {
+    workspaces_from_sessions(&list_sessions(None))
 }
 
 /// Delete a session JSONL file safely using OS trash (matching Pi CLI `/resume` behavior).
@@ -465,6 +557,129 @@ pub fn export_session_jsonl(session_path: &str, output_path: &str) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_lookup_checks_root_depth_extension_and_exact_path() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for invalid in [
+            "../other.jsonl",
+            "a/b/s.jsonl",
+            "Cargo.toml",
+            "absent.jsonl",
+            "s.jsonl:stream",
+        ] {
+            assert!(startup_session_header(root, &root.join(invalid).to_string_lossy()).is_none());
+        }
+        assert!(startup_session_header(root, "outside.jsonl").is_none());
+    }
+
+    // Explicit opt-in: use the real configured directory read-only, never log its contents.
+    #[test]
+    #[ignore = "reads local session metadata and a bounded sample of session files"]
+    fn profile_startup_sample() {
+        let root = get_sessions_root();
+        let mut dirs = vec![root.clone()];
+        dirs.extend(
+            fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path()),
+        );
+        let mut paths: Vec<_> = dirs
+            .into_iter()
+            .flat_map(|dir| fs::read_dir(dir).unwrap().flatten())
+            .filter(|e| {
+                e.file_type().is_ok_and(|t| t.is_file())
+                    && e.path().extension().is_some_and(|x| x == "jsonl")
+            })
+            .map(|e| (e.path(), e.metadata().unwrap().len()))
+            .collect();
+        paths.sort();
+        let total: u64 = paths.iter().map(|p| p.1).sum();
+        let mut sample = Vec::new();
+        let mut bytes = 0;
+        for (path, len) in &paths {
+            if *len > 0 && bytes + len <= 64 * 1024 * 1024 && sample.len() < 64 {
+                sample.push(path);
+                bytes += len;
+            }
+        }
+        assert!(!sample.is_empty());
+        let start = std::time::Instant::now();
+        let headers: Vec<_> = sample
+            .iter()
+            .map(|p| startup_session_header(&root, &p.to_string_lossy()))
+            .collect();
+        let header_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        let mut hits = 0;
+        for (path, header) in sample.iter().zip(headers) {
+            let full = parse_session_file(path);
+            if let Some(h) = header {
+                let actual = full.unwrap();
+                assert!(h.id == actual.id && h.cwd == actual.cwd && h.path == actual.path);
+                hits += 1;
+            }
+        }
+        assert!(hits > 0);
+        eprintln!("default_root={} files={} bytes={total} sample={} sample_bytes={bytes} hits={hits} headers_ms={header_ms:.3} full_parse_ms={:.3}", root == get_agent_dir().join("sessions"), paths.len(), sample.len(), start.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    #[test]
+    fn startup_header_requires_a_bounded_session_record() {
+        for bad in [
+            "",
+            "not-json",
+            r#"{"type":"message","id":"a","cwd":"/a"}"#,
+            r#"{"type":"session","id":"","cwd":"/a"}"#,
+        ] {
+            assert!(read_startup_header(bad.as_bytes(), "a.jsonl").is_none());
+        }
+        let header = r#"{"type":"session","id":"a","cwd":"/a"}"#;
+        let long = format!("{}{}", " ".repeat(65536), header);
+        assert!(read_startup_header(long.as_bytes(), "a.jsonl").is_none());
+        for size in [0, 1024, 1024 * 1024, 16 * 1024 * 1024] {
+            let input = format!("{}\n{}", header, "x".repeat(size));
+            let mut cursor = std::io::Cursor::new(input.as_bytes());
+            assert_eq!(read_startup_header(&mut cursor, "a.jsonl").unwrap().id, "a");
+            assert!(cursor.position() <= 65537);
+        }
+    }
+
+    #[test]
+    fn workspace_projection_preserves_order_and_filters_duplicates_and_missing_dirs() {
+        let existing = std::env::temp_dir().to_string_lossy().into_owned();
+        let absent = std::env::temp_dir()
+            .join(format!(
+                "pi-desktop-absent-workspace-{}",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        assert!(!Path::new(&absent).exists());
+        let session = |cwd: String| SessionSummary {
+            id: String::new(),
+            path: String::new(),
+            cwd,
+            name: None,
+            first_message: String::new(),
+            last_message: None,
+            message_count: 0,
+            tool_call_count: 0,
+            created_at: String::new(),
+            updated_at: 0,
+            parent_session: None,
+            last_model: None,
+        };
+        let sessions = vec![
+            session(existing.clone()),
+            session(absent),
+            session(existing.clone()),
+            session(String::new()),
+        ];
+        assert_eq!(workspaces_from_sessions(&sessions), vec![existing]);
+    }
 
     #[test]
     fn encodes_cwd_matching_pi_cli() {

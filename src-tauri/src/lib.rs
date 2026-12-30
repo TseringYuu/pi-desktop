@@ -79,8 +79,10 @@ fn set_window_theme(app: AppHandle, theme: String) {
 }
 
 #[tauri::command]
-fn detect_pi() -> Result<PiInstallation, String> {
-    pi_locator::detect_pi_installation()
+async fn detect_pi() -> Result<PiInstallation, String> {
+    tauri::async_runtime::spawn_blocking(pi_locator::detect_pi_installation)
+        .await
+        .map_err(|_| "detect_pi worker failed".to_owned())?
 }
 
 #[tauri::command]
@@ -108,8 +110,10 @@ async fn install_pi_cli(app: AppHandle) -> Result<PiInstallResult, String> {
 }
 
 #[tauri::command]
-fn get_default_workspace() -> String {
-    config::get_default_workspace()
+async fn get_default_workspace() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(config::get_default_workspace)
+        .await
+        .map_err(|_| "get_default_workspace worker failed".to_owned())
 }
 
 #[tauri::command]
@@ -190,6 +194,24 @@ fn list_known_workspaces() -> Vec<String> {
 }
 
 #[tauri::command]
+async fn startup_session_header(
+    session_path: String,
+) -> Result<Option<sessions::SessionSummary>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        sessions::startup_session_header(&sessions::get_sessions_root(), &session_path)
+    })
+    .await
+    .map_err(|_| "Session header unavailable".to_owned())
+}
+
+#[tauri::command]
+async fn list_session_snapshot() -> Result<sessions::SessionSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(sessions::list_session_snapshot)
+        .await
+        .map_err(|err| format!("Session scan failed: {err}"))
+}
+
+#[tauri::command]
 fn delete_session(session_path: String) -> Result<(), String> {
     sessions::delete_session_file(&session_path)
 }
@@ -210,8 +232,10 @@ fn export_session_jsonl(session_path: String, output_path: String) -> Result<Str
 }
 
 #[tauri::command]
-fn load_settings(cwd: Option<String>) -> SettingsBundle {
-    config::load_settings(cwd.as_deref())
+async fn load_settings(cwd: Option<String>) -> Result<SettingsBundle, String> {
+    tauri::async_runtime::spawn_blocking(move || config::load_settings(cwd.as_deref()))
+        .await
+        .map_err(|_| "load_settings worker failed".to_owned())
 }
 
 #[tauri::command]
@@ -224,8 +248,10 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn get_trust_status(cwd: String) -> TrustStatus {
-    config::get_trust_status(&cwd)
+async fn get_trust_status(cwd: String) -> Result<TrustStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || config::get_trust_status(&cwd))
+        .await
+        .map_err(|_| "get_trust_status worker failed".to_owned())
 }
 
 #[tauri::command]
@@ -290,8 +316,10 @@ async fn list_providers_with_quota(fetch_quota: Option<bool>) -> Vec<ConfiguredP
 }
 
 #[tauri::command]
-fn load_keybindings() -> KeybindingsLoadResult {
-    config::load_keybindings()
+async fn load_keybindings() -> Result<KeybindingsLoadResult, String> {
+    tauri::async_runtime::spawn_blocking(config::load_keybindings)
+        .await
+        .map_err(|_| "load_keybindings worker failed".to_owned())
 }
 
 #[tauri::command]
@@ -841,6 +869,8 @@ pub fn run() {
             rpc_clear_raw_logs,
             list_sessions,
             list_known_workspaces,
+            list_session_snapshot,
+            startup_session_header,
             delete_session,
             rename_session_on_disk,
             import_session,

@@ -468,6 +468,10 @@ export const backend = {
   listSessions: (cwdFilter?: string | null) =>
     invoke<SessionSummary[]>("list_sessions", { cwdFilter: cwdFilter ?? null }),
   listKnownWorkspaces: () => invoke<string[]>("list_known_workspaces"),
+  startupSessionHeader: (sessionPath: string) =>
+    invoke<SessionSummary | null>("startup_session_header", { sessionPath }),
+  listSessionSnapshot: () =>
+    invoke<{ sessions: SessionSummary[]; workspaces: string[] }>("list_session_snapshot"),
   deleteSession: (sessionPath: string) =>
     invoke<void>("delete_session", { sessionPath }),
   renameSessionOnDisk: (sessionPath: string, newName: string) =>

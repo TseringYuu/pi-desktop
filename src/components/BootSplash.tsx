@@ -13,6 +13,8 @@ const EXIT_MS = 420;
 export const BootSplash: React.FC = () => {
   const { t } = useI18n();
   const initialized = usePiStore((s) => s.initialized);
+  const stage = usePiStore((s) => s.startupStage);
+  const skip = usePiStore((s) => s.skipStartupScan);
   const [minTimeElapsed, setMinTimeElapsed] = useState(false);
   const [phase, setPhase] = useState<"visible" | "exiting" | "gone">("visible");
 
@@ -25,11 +27,17 @@ export const BootSplash: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (phase !== "visible" || !initialized || !minTimeElapsed) return;
-    setPhase("exiting");
+    if (!initialized && phase !== "visible") setPhase("visible");
+    if (phase === "visible" && initialized && minTimeElapsed) {
+      setPhase("exiting");
+    }
+  }, [initialized, minTimeElapsed, phase]);
+
+  useEffect(() => {
+    if (phase !== "exiting") return;
     const timer = setTimeout(() => setPhase("gone"), EXIT_MS);
     return () => clearTimeout(timer);
-  }, [initialized, minTimeElapsed, phase]);
+  }, [phase]);
 
   if (phase === "gone") return null;
 
@@ -44,8 +52,13 @@ export const BootSplash: React.FC = () => {
       <div className="pi-boot-splash-inner" data-tauri-drag-region>
         <AnimatedPiLogo size="xl" intro loading={!initialized} />
         <div className="pi-boot-splash-status">
-          <span className="pi-text-shimmer">{t("chat.connecting")}</span>
+          <span className="pi-text-shimmer">{stage && minTimeElapsed ? t(`startup.${stage}`) : t("chat.connecting")}</span>
         </div>
+        {skip && minTimeElapsed && (
+          <button type="button" className="mt-4 text-xs underline" onClick={skip}>
+            {t("startup.skip")}
+          </button>
+        )}
       </div>
     </div>
   );

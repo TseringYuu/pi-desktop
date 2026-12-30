@@ -1,0 +1,170 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionSummary } from "../tauri";
+
+const saved: SessionSummary = {
+  id: "a", path: "/sessions/a.jsonl", cwd: "/work/a", firstMessage: "", name: null,
+  createdAt: "", updatedAt: 1, parentSession: null, lastModel: null, messageCount: 0,
+};
+const recent = { ...saved, id: "b", cwd: "/work/b", path: "/sessions/b.jsonl", updatedAt: 2 };
+const snapshot = { sessions: [recent, saved], workspaces: [recent.cwd, saved.cwd] };
+
+async function setup() {
+  const { backend } = await import("../tauri");
+  const { usePiStore: store } = await import("../../store/usePiStore");
+  const { savePersistedLastSession } = await import("../../store/preferences");
+  savePersistedLastSession({ mode: "session", path: saved.path, id: saved.id, cwd: saved.cwd });
+  const off = vi.fn();
+  for (const key of ["onRpcMessage", "onRpcRaw", "onRpcExit", "onPiInstallLog", "onPiUpgradeLog"] as const) {
+    vi.spyOn(backend, key).mockResolvedValue(off);
+  }
+  vi.spyOn(backend, "detectPi").mockResolvedValue({
+    binaryPath: "pi", version: null, compatVersion: "", isExactCompat: true,
+    agentDir: "/agent", packageDir: null, nodePath: null,
+  });
+  vi.spyOn(backend, "getDefaultWorkspace").mockResolvedValue("/default");
+  vi.spyOn(backend, "startupSessionHeader").mockResolvedValue(saved);
+  vi.spyOn(backend, "listSessionSnapshot").mockResolvedValue(snapshot);
+  vi.spyOn(backend, "rpcStart").mockImplementation(async ({ cwd, sessionPath }) => ({
+    runtimeId: 7, cwd, sessionPath: sessionPath ?? null, running: true, binaryPath: "pi",
+    bridgeLoaded: true, piVersion: null, compatVersion: "",
+  }));
+  vi.spyOn(backend, "rpcStop").mockResolvedValue(undefined);
+  vi.spyOn(backend, "getTrustStatus").mockResolvedValue({
+    cwd: saved.cwd, decision: true, defaultPolicy: "ask", hasProjectConfig: false,
+  });
+  store.setState({
+    refreshSettings: vi.fn(), refreshKeybindings: vi.fn(), syncSessionFromRpc: vi.fn(),
+    refreshProviders: vi.fn(), checkPiUpdate: vi.fn(), checkDesktopUpdate: vi.fn(),
+    refreshAvailableModels: vi.fn(),
+  });
+  return { backend, store, off, savePersistedLastSession };
+}
+
+describe("bootstrap with mocked Tauri commands", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    localStorage.clear();
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+  });
+
+  it("finishes first sync before a blocked history scan; double bootstrap starts one RPC", async () => {
+    const { backend, store } = await setup();
+    let finish!: (value: typeof snapshot) => void;
+    vi.mocked(backend.listSessionSnapshot).mockReturnValue(new Promise((r) => { finish = r; }));
+    const first = store.getState().bootstrap();
+    await store.getState().bootstrap();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState()).toMatchObject({ initialized: true, connecting: false, sessions: [saved], connectionError: null });
+    expect(backend.rpcStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: saved.path }));
+    expect(store.getState().syncSessionFromRpc).toHaveBeenCalledTimes(1);
+    finish(snapshot);
+    await first;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().sessions).toEqual(snapshot.sessions);
+    expect(store.getState().cwd).toBe(saved.cwd);
+    expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses one scan to recover a moved session by id, not the latest unrelated file", async () => {
+    const { backend, store } = await setup();
+    vi.mocked(backend.startupSessionHeader).mockResolvedValue(null);
+    const moved = { ...saved, path: "/sessions/moved.jsonl" };
+    vi.mocked(backend.listSessionSnapshot).mockResolvedValue({ ...snapshot, sessions: [recent, moved] });
+    await store.getState().bootstrap();
+    expect(backend.rpcStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: moved.path }));
+    expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("never switches to a late result after the user chooses a new session", async () => {
+    const { backend, store, savePersistedLastSession } = await setup();
+    savePersistedLastSession(null);
+    let finish!: (value: typeof snapshot) => void;
+    vi.mocked(backend.listSessionSnapshot).mockReturnValue(new Promise((r) => { finish = r; }));
+    const boot = store.getState().bootstrap();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().startupStage).toBe("session-scan");
+    expect(backend.rpcStart).not.toHaveBeenCalled();
+    store.getState().skipStartupScan!();
+    await boot;
+    expect(store.getState().skipStartupScan).toBeNull();
+    finish(snapshot);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(backend.rpcStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: "/default", sessionPath: undefined }));
+    expect(store.getState().cwd).toBe("/default");
+    expect(store.getState().sessions).toEqual(snapshot.sessions);
+    expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("rolls back partial listener registration and retries once", async () => {
+    const { backend, store, off } = await setup();
+    vi.mocked(backend.onRpcRaw).mockRejectedValueOnce(new Error("listener failed"));
+    await store.getState().bootstrap();
+    expect(off).toHaveBeenCalledTimes(1);
+    expect(store.getState().startupFailed).toBe(true);
+    await store.getState().retryStartup();
+    expect(backend.onRpcMessage).toHaveBeenCalledTimes(2);
+    expect(backend.rpcStart).toHaveBeenCalledTimes(1);
+    expect(store.getState().startupFailed).toBe(false);
+  });
+
+  it("retires only the just-started runtime when trust IPC rejects", async () => {
+    const { backend, store } = await setup();
+    vi.mocked(backend.getTrustStatus).mockRejectedValueOnce(new Error("trust failed"));
+    await store.getState().bootstrap();
+    expect(backend.rpcStop).toHaveBeenCalledExactlyOnceWith(7);
+    expect(store.getState().startupFailed).toBe(true);
+    await store.getState().retryStartup();
+    expect(backend.onRpcMessage).toHaveBeenCalledTimes(1);
+    expect(store.getState().connectionError).toBeNull();
+  });
+
+  it("ignores a late workspace response after timeout and successful retry", async () => {
+    const { backend, store } = await setup();
+    let finish!: (workspace: string) => void;
+    vi.mocked(backend.getDefaultWorkspace).mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    const boot = store.getState().bootstrap();
+    await vi.advanceTimersByTimeAsync(30001);
+    await boot;
+    expect(store.getState().connectionError).toBe("Startup timeout: workspace");
+    await store.getState().retryStartup();
+    finish("/stale");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().cwd).toBe(saved.cwd);
+    expect(backend.rpcStart).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a rejected background index nonfatal and allows a later refresh", async () => {
+    const { backend, store } = await setup();
+    vi.mocked(backend.listSessionSnapshot).mockRejectedValueOnce(new Error("index unavailable"));
+    await store.getState().bootstrap();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().sessions).toEqual([saved]);
+    expect(store.getState().connectionError).toBeNull();
+    await store.getState().refreshSessions();
+    expect(store.getState().sessions).toEqual(snapshot.sessions);
+  });
+
+  it("coalesces refresh bursts and discards a snapshot invalidated while reading", async () => {
+    const { backend, store } = await setup();
+    let finish!: (value: typeof snapshot) => void;
+    vi.mocked(backend.listSessionSnapshot).mockReturnValueOnce(new Promise((r) => { finish = r; }));
+    const seen: SessionSummary[][] = [];
+    const off = store.subscribe((s) => seen.push(s.sessions));
+    const requests = Array.from({ length: 5 }, () => store.getState().refreshSessions());
+    expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(1);
+    finish({ sessions: [saved], workspaces: [] });
+    await Promise.all(requests);
+    off();
+    expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([snapshot.sessions]);
+  });
+});

@@ -198,6 +198,10 @@ export interface UiSlice {
 export interface PiDesktopStore extends UpdateSlice, UiSlice {
   // Boot & process state
   initialized: boolean;
+  startupStage: import("../lib/startup-diagnostics").StartupStage | null;
+  startupFailed: boolean;
+  skipStartupScan: (() => void) | null;
+  retryStartup: () => Promise<void>;
   connecting: boolean;
   /** Optimistic target session currently being switched into (cleared once synced) */
   loadingSession: SessionSummary | null;

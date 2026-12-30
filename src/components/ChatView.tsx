@@ -96,6 +96,8 @@ export const ChatView: React.FC = () => {
   const setTranscriptSearchOpen = usePiStore((s) => s.setTranscriptSearchOpen);
   const setTranscriptSearchQuery = usePiStore((s) => s.setTranscriptSearchQuery);
   const connectionError = usePiStore((s) => s.connectionError);
+  const startupFailed = usePiStore((s) => s.startupFailed && s.activeRuntimeId === null);
+  const retryStartup = usePiStore((s) => s.retryStartup);
   const connecting = usePiStore((s) => s.connecting);
   const cwd = usePiStore((s) => s.cwd);
   const loadForkCandidates = usePiStore((s) => s.loadForkCandidates);
@@ -953,6 +955,11 @@ export const ChatView: React.FC = () => {
                 }}
               >
                 {connectionError}
+                {startupFailed && (
+                  <button type="button" className="ml-3 underline" onClick={() => void retryStartup()}>
+                    {t("startup.retry")}
+                  </button>
+                )}
               </div>
             )}
 
