@@ -13,7 +13,7 @@
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Supports Pi CLI](https://img.shields.io/badge/Supports%20Pi%20CLI-v1.12.0-3b82f6.svg)](https://pi.dev)
-[![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#download--install)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-1f2937.svg)](#download--install)
 
 **English** · [简体中文](README.zh-CN.md) · [Website](https://pi-desktop.aiware.store)
 
@@ -29,9 +29,10 @@
 
 ## Download & Install
 
-- **macOS (Apple Silicon / Intel)**: Download the Developer ID signed & Apple-notarized `.dmg` installer (with `SHA256SUMS.txt` checksums) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
+- **macOS (Apple Silicon / Intel)**: Download the Developer ID signed & Apple-notarized `.dmg` installer (`.app.tar.gz` also provided) from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases).
+- **Windows (x64)**: Download the NSIS (`-setup.exe`) or MSI (`.msi`) installer from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) (unsigned build — if SmartScreen prompts, choose **More info → Run anyway**; verify with `SHA256SUMS.txt`).
+- **Linux (x64)**: Download `.deb`, `.rpm`, or `.AppImage` from [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) (verify with `SHA256SUMS.txt`).
 - **Out of the box**: Automatically detects local [**Pi CLI**](https://pi.dev) on first launch; if not installed yet, automatically installs the official Pi CLI and required runtime with zero manual setup.
-- **Windows & Linux (Community / Experimental)**: `pi desktop` launches first on macOS. Cross-platform Rust/Tauri foundations, CI checks, and build scripts for Windows and Linux are already in the repository — community testing, packaging, and PRs are warmly welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 <details>
 <summary>Build from source (macOS / Windows / Linux)</summary>
@@ -42,6 +43,7 @@
 pnpm install
 ./scripts/dev.sh              # Local hot-reload dev mode
 ./scripts/build-app.sh --dmg  # Build macOS .app and .dmg
+./scripts/build-linux.sh      # Build Linux .deb, .rpm, and .AppImage
 ```
 
 **Windows (PowerShell):**

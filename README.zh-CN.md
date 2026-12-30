@@ -13,7 +13,7 @@
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![支持 Pi CLI](https://img.shields.io/badge/%E6%94%AF%E6%8C%81%20Pi%20CLI-v1.12.0-3b82f6.svg)](https://pi.dev)
-[![Platform](https://img.shields.io/badge/Platform-macOS-1f2937.svg)](#下载与安装)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-1f2937.svg)](#下载与安装)
 
 [English](README.md) · **简体中文** · [官网](https://pi-desktop.aiware.store/zh/)
 
@@ -29,9 +29,10 @@
 
 ## 下载与安装
 
-- **macOS（Apple Silicon / Intel）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载已通过 Apple Developer ID 签名与公证的 `.dmg` 安装包（附 `SHA256SUMS.txt` 校验）即可直接打开使用。
+- **macOS（Apple Silicon / Intel）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载已通过 Apple Developer ID 签名与公证的 `.dmg` 安装包（同时提供 `.app.tar.gz`）即可直接打开使用。
+- **Windows（x64）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载 NSIS（`-setup.exe`）或 MSI（`.msi`）安装包（当前未签名，如遇 SmartScreen 提示可点击「更多信息 → 仍要运行」，并对照 `SHA256SUMS.txt` 校验）。
+- **Linux（x64）**：前往 [GitHub Releases](https://github.com/TseringYuu/pi-desktop/releases) 下载 `.deb`、`.rpm` 或 `.AppImage` 安装包（附 `SHA256SUMS.txt` 校验）。
 - **开箱即用**：首次启动时自动检测本机是否已安装 [**Pi CLI**](https://pi.dev)；若尚未安装，将自动为你安装官方 Pi CLI 及所需运行时，无需手动配置环境。
-- **Windows / Linux（实验性 · 欢迎社区共建）**：当前首发正式支持 macOS；仓库已内置 Windows 与 Linux 的跨平台构建脚本与 CI 校验，非常欢迎社区开发者共同完善 Windows 与 Linux 的适配、签名与打包生态，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 <details>
 <summary>从源码构建（macOS / Windows / Linux）</summary>
@@ -42,6 +43,7 @@
 pnpm install
 ./scripts/dev.sh              # 本地热重载运行
 ./scripts/build-app.sh --dmg  # 构建 macOS .app 与 .dmg
+./scripts/build-linux.sh      # 构建 Linux .deb、.rpm 与 .AppImage
 ```
 
 **Windows（PowerShell）：**
