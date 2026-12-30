@@ -7,21 +7,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.10.0; ignored when publish=false)"
+        description: "Release tag (e.g. v1.12.0; ignored when publish=false)"
         required: false
         default: ""
         type: string
       platform:
-        description: "Target platforms to build (tag pushes publish macOS; Windows is experimental opt-in)"
+        description: "Target platforms to build (tag pushes publish macOS, Windows & Linux)"
         required: false
-        default: "macos"
+        default: "all"
         type: choice
         options:
-          - macos
           - all
+          - macos
           - windows
+          - linux
+          - windows-linux
       publish:
-        description: "Publish GitHub Release (uncheck to build downloadable preview artifacts only)"
+        description: "Publish/update GitHub Release (uncheck to build downloadable preview artifacts only)"
         required: false
         default: true
         type: boolean
@@ -128,8 +130,8 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/release/*.app.tar.gz
 
   build-windows:
-    name: Build Windows (x64, Experimental)
-    if: github.event_name == 'workflow_dispatch' && (inputs.platform == 'all' || inputs.platform == 'windows')
+    name: Build Windows (x64)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows' || inputs.platform == 'windows-linux'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -166,12 +168,68 @@ jobs:
           path: |
             src-tauri/target/release/bundle/release/*.exe
             src-tauri/target/release/bundle/release/*.msi
-            src-tauri/target/release/bundle/release/SHA256SUMS.txt
+
+  build-linux:
+    name: Build Linux (x64)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux' || inputs.platform == 'windows-linux'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            rpm \
+            xdg-utils
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-linux-x64
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Linux .deb, .rpm & .AppImage packages
+        run: ./scripts/build-linux.sh
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            src-tauri/target/release/bundle/release/*.deb
+            src-tauri/target/release/bundle/release/*.rpm
+            src-tauri/target/release/bundle/release/*.AppImage
 
   publish-release:
     name: Publish GitHub Release
     if: always() && (github.event_name == 'push' || inputs.publish == true) && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -182,22 +240,49 @@ jobs:
           merge-multiple: true
 
       - name: Compute unified SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         working-directory: release-artifacts
         run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" != v* ]]; then
+            echo "ERROR: RELEASE_TAG must start with 'v' (got '$RELEASE_TAG')." >&2
+            exit 1
+          fi
           shopt -s nullglob
-          sha256sum *.dmg *.app.tar.gz *.exe *.msi > SHA256SUMS.txt
+          NEW_FILES=(*.dmg *.app.tar.gz *.exe *.msi *.deb *.rpm *.AppImage)
+          if [ "${#NEW_FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No release artifacts found to publish." >&2
+            exit 1
+          fi
+          sha256sum "${NEW_FILES[@]}" > SHA256SUMS.new.txt
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if gh release download "$RELEASE_TAG" -p "SHA256SUMS.txt" -O SHA256SUMS.existing.txt 2>/dev/null; then
+              cat SHA256SUMS.new.txt SHA256SUMS.existing.txt | awk '!seen[$2]++' | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
+            else
+              LC_ALL=C sort -k2,2 SHA256SUMS.new.txt > SHA256SUMS.txt
+            fi
+          else
+            LC_ALL=C sort -k2,2 SHA256SUMS.new.txt > SHA256SUMS.txt
+          fi
+          rm -f SHA256SUMS.new.txt SHA256SUMS.existing.txt
+          cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        working-directory: release-artifacts
         run: |
+          set -euo pipefail
           shopt -s nullglob
-          gh release create "$RELEASE_TAG" \
-            release-artifacts/*.dmg \
-            release-artifacts/*.app.tar.gz \
-            release-artifacts/*.exe \
-            release-artifacts/*.msi \
-            release-artifacts/SHA256SUMS.txt \
-            --title "pi desktop ${RELEASE_TAG}" \
-            --generate-notes
+          UPLOAD_FILES=(*.dmg *.app.tar.gz *.exe *.msi *.deb *.rpm *.AppImage SHA256SUMS.txt)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${UPLOAD_FILES[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "${UPLOAD_FILES[@]}" \
+              --title "pi desktop ${RELEASE_TAG}" \
+              --generate-notes
+          fi
