@@ -4,6 +4,7 @@ mod desktop_extensions;
 mod pi_locator;
 mod providers;
 mod rpc;
+mod session_index;
 mod sessions;
 
 use capabilities::{
@@ -205,8 +206,22 @@ async fn startup_session_header(
 }
 
 #[tauri::command]
-async fn list_session_snapshot() -> Result<sessions::SessionSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(sessions::list_session_snapshot)
+async fn refresh_session_summary(
+    app: AppHandle,
+    session_path: String,
+) -> Result<Option<SessionSummary>, String> {
+    let cache = app.path().app_cache_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        session_index::refresh_one(cache.as_deref(), &session_path)
+    })
+    .await
+    .map_err(|_| "Session refresh failed".to_owned())
+}
+
+#[tauri::command]
+async fn list_session_snapshot(app: AppHandle) -> Result<sessions::SessionSnapshot, String> {
+    let cache = app.path().app_cache_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || session_index::snapshot(cache.as_deref()))
         .await
         .map_err(|err| format!("Session scan failed: {err}"))
 }
@@ -871,6 +886,7 @@ pub fn run() {
             list_known_workspaces,
             list_session_snapshot,
             startup_session_header,
+            refresh_session_summary,
             delete_session,
             rename_session_on_disk,
             import_session,

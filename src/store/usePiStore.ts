@@ -719,6 +719,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       const resp = record as unknown as RpcResponseBase;
       if (resp.id && pendingRequests.has(resp.id)) {
         const pending = pendingRequests.get(resp.id)!;
+        if (pending.runtimeId !== runtimeId) return;
         clearTimeout(pending.timer);
         pendingRequests.delete(resp.id);
         pending.resolve(resp);
@@ -884,8 +885,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     const outcome = resultBox.outcome;
     if (!outcome) return;
 
-    if (outcome.agentStarted || outcome.userMessageEnded || outcome.sessionInfoChanged) {
-      void get().refreshSessions();
+    const refreshAffected = () => {
+      const state = get();
+      const source = state.activeRuntimeId === runtimeId ? state : state.backgroundSessions[runtimeId];
+      void state.refreshSessions(source?.sessionState?.sessionFile || source?.processInfo?.sessionPath || undefined);
+    };
+    if (!outcome.settled && (outcome.agentStarted || outcome.userMessageEnded || outcome.sessionInfoChanged)) {
+      refreshAffected();
     }
 
     if (outcome.compactionError) {
@@ -920,10 +926,10 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     if (outcome.settled) {
       if (resultBox.target === "foreground") {
         void get().syncSessionFromRpc(runtimeId);
-        void get().refreshSessions();
+        refreshAffected();
         void get().refreshProviders(true);
       } else if (resultBox.target === "background") {
-        void get().refreshSessions();
+        refreshAffected();
         void get().refreshProviders(true);
         if (!isSessionRuntimeBusy(outcome.next)) {
           scheduleBackgroundRetire(runtimeId);
@@ -1042,7 +1048,44 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     }
   };
 
+  // First sync must never reinstall an old get_state or clobber a live turn.
+  const hydrateStartup = (rid: number, nav: number) => {
+    const base = get();
+    const current = () => navSeq === nav && get().activeRuntimeId === rid &&
+      get().sessionState?.sessionId === base.sessionState?.sessionId;
+    const load = <T>(request: Promise<T>, apply: (result: T) => void) => {
+      void request.then((value) => { if (current()) apply(value); }).catch(() => {
+        // Optional metadata is retried by normal session synchronization.
+      });
+    };
+    const rpc = base.sendRpc;
+    load(rpc<{ levels: ThinkingLevel[] }>({ type: "get_available_thinking_levels" }, 45000, rid),
+      ({ levels }) => { if (get().availableThinkingLevels === base.availableThinkingLevels && levels?.length) set({ availableThinkingLevels: levels }); });
+    load(rpc<SessionStats>({ type: "get_session_stats" }, 45000, rid),
+      (stats) => { if (get().sessionStats === base.sessionStats) set({ sessionStats: stats }); });
+    load(rpc<{ models: PiModel[] }>({ type: "get_available_models" }, 45000, rid),
+      ({ models }) => { if (get().availableModels === base.availableModels) set({ availableModels: models ?? [] }); });
+    load(rpc<{ commands: RpcSlashCommand[] }>({ type: "get_commands" }, 45000, rid),
+      ({ commands }) => { if (get().dynamicCommands === base.dynamicCommands) set({ dynamicCommands: commands.filter((c) => !c.name.startsWith("pi-desktop:")) }); });
+    set({ startupHistory: "loading" });
+    const history = async () => {
+      const entries = await rpc<{ entries: SessionEntry[]; leafId: string | null }>(
+        { type: "get_entries" }, 45000, rid
+      ).catch(() => null);
+      if (!current()) return;
+      const messages = entries ? buildDisplayMessagesFromEntries(entries.entries, entries.leafId)
+        : (await rpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid)).messages.filter((m) => m.role !== "system");
+      if (current() && get().messages === base.messages) set({ messages });
+    };
+    void history().then(
+      () => set({ startupHistory: null }),
+      () => set({ startupHistory: current() ? "failed" : null })
+    );
+  };
+
   type Snapshot = Awaited<ReturnType<typeof backend.listSessionSnapshot>>;
+  const pathRevisions = new Map<string, number>();
+  let revision = 0;
   let scanGeneration = 0;
   let scanning: Promise<Snapshot> | null = null;
   const scanSessions = () => {
@@ -1096,6 +1139,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     connecting: false,
     startupStage: null,
     startupFailed: false,
+    startupHistory: null,
     skipStartupScan: null,
     retryStartup: async () => {
       if (!get().startupFailed || get().connecting || get().activeRuntimeId !== null) return;
@@ -1355,8 +1399,24 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       }
     },
 
-    refreshSessions: async () => {
-      if (isTauriRuntime()) await refreshSnapshot();
+    refreshSessions: async (path) => {
+      if (!isTauriRuntime()) return;
+      const prior = get().sessions.find((s) => s.path === path);
+      if (!path || !prior || refreshing || scanning) return refreshSnapshot();
+      const generation = scanGeneration;
+      const ticket = ++revision;
+      pathRevisions.set(path, ticket);
+      try {
+        const row = await backend.refreshSessionSummary(path).catch(() => null);
+        if (generation !== scanGeneration || pathRevisions.get(path) !== ticket) return;
+        if (!row || row.path !== path || row.cwd !== prior.cwd || row.id !== prior.id) {
+          return refreshSnapshot();
+        }
+        set((state) => ({ sessions: state.sessions.map((s) => s === prior ? row : s)
+          .sort((a,b) => b.updatedAt - a.updatedAt) }));
+      } finally {
+        if (pathRevisions.get(path) === ticket) pathRevisions.delete(path);
+      }
     },
 
     refreshProviders: async (fetchQuota = true) => {
@@ -1610,25 +1670,34 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }
         }
 
-        const trust = await stage("trust", () => backend.getTrustStatus(startCwd)).catch(async (error) => {
+        const bootNav = navSeq;
+        try {
+          const trust = await stage("trust", () => backend.getTrustStatus(startCwd));
+          if (trust.cwd !== startCwd || proc.cwd !== startCwd) throw new Error("Workspace mismatch");
+          const state = await stage("sync", () =>
+            get().sendRpc<RpcSessionState>({ type: "get_state" }, 45000, proc.runtimeId)
+          );
+          if (!state?.sessionId || (startupSession && (state.sessionId !== startupSession.id ||
+              state.sessionFile !== startupSession.path))) throw new Error("Pi session mismatch");
+          if (bootNav !== navSeq) {
+            await backend.rpcStop(proc.runtimeId);
+            set({ initialized: true, startupStage: null });
+            return;
+          }
+          set({ trustStatus: trust, activeRuntimeId: proc.runtimeId, sessionState: state,
+            processInfo: { ...proc, sessionPath: state.sessionFile ?? null } });
+        } catch (error) {
           await backend.rpcStop(proc.runtimeId);
           throw error;
-        });
-        set({
-          trustStatus: trust,
-          activeRuntimeId: proc.runtimeId,
-          processInfo: proc,
-        });
-
-        const bootNav = navSeq;
-        await stage("sync", () =>
-          get().syncSessionFromRpc(proc.runtimeId, { expectedNav: bootNav })
-        );
-
+        }
+        if (initialDraft && startupSession === resolvedStartup.session) {
+          await applyDraftModelAndThinking(proc.runtimeId, initialDraft, bootNav);
+        }
         if (bootNav !== navSeq) {
           set({ initialized: true, startupStage: null });
           return;
         }
+        if (get().activeRuntimeId !== proc.runtimeId) throw new Error("Pi exited during startup");
         set({ initialized: true, connecting: false, loadingSession: null, startupStage: null });
         persistActiveSessionPointer();
 
@@ -1637,15 +1706,12 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           void refreshSnapshot(pendingScan);
         }
 
-        if (initialDraft) {
-          await applyDraftModelAndThinking(proc.runtimeId, initialDraft, bootNav);
-        }
+        hydrateStartup(proc.runtimeId, bootNav);
 
         // Non-blocking refreshes against disk sessions, provider quotas, Pi CLI & Desktop Releases
         void get().refreshProviders(true);
         void get().checkPiUpdate({ silent: true });
         void get().checkDesktopUpdate({ silent: true });
-        void get().refreshAvailableModels({ force: false, silent: true });
 
         if (!quotaRefreshInterval) {
           quotaRefreshInterval = setInterval(() => {
@@ -1660,6 +1726,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         }
       } catch (err) {
         set({
+          startupStage: null,
           startupFailed: get().activeRuntimeId === null,
           skipStartupScan: null,
           initialized: true,
@@ -2955,7 +3022,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     submitInput: async (overrideText?: string, mode: "default" | "followUp" = "default") => {
       const state = get();
       // Never submit a prompt into the previous session while an optimistic session switch is in flight
-      if (state.loadingSession) return;
+      if (state.loadingSession || !state.initialized || (state.startupFailed && state.activeRuntimeId === null)) return;
       const isDirectOverride = overrideText !== undefined;
       const raw = overrideText ?? state.composerText;
       const text = raw.trim();

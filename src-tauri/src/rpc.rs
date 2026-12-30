@@ -218,7 +218,9 @@ impl RpcManager {
             }
         }
 
-        let install = detect_pi_installation()?;
+        let install = tauri::async_runtime::spawn_blocking(detect_pi_installation)
+            .await
+            .map_err(|_| "Pi detection worker failed".to_owned())??;
         let cwd_path = PathBuf::from(&cwd);
         if !cwd_path.is_dir() {
             return Err(format!("Working directory does not exist: {}", cwd));

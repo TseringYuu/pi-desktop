@@ -16,6 +16,24 @@ describe("session snapshot refresh", () => {
     localStorage.clear();
   });
 
+  it("updates just the active summary without accepting an older response", async () => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    const full = vi.spyOn(backend, "listSessionSnapshot");
+    const sibling = { ...session, path: "two.jsonl", id: "two", updatedAt: 2 };
+    usePiStore.setState({ sessions: [sibling, session] });
+    let finish!: (row: SessionSummary) => void;
+    const one = vi.spyOn(backend, "refreshSessionSummary")
+      .mockReturnValueOnce(new Promise((r) => { finish = r; }))
+      .mockResolvedValue({ ...session, updatedAt: 3 });
+    const stale = usePiStore.getState().refreshSessions(session.path);
+    await usePiStore.getState().refreshSessions(session.path);
+    finish(session);
+    await stale;
+    expect(one).toHaveBeenCalledTimes(2);
+    expect(full).not.toHaveBeenCalled();
+    expect(usePiStore.getState().sessions).toEqual([{ ...session, updatedAt: 3 }, sibling]);
+  });
+
   it("uses one snapshot for sessions and workspaces", async () => {
     Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
     const snapshot = vi.spyOn(backend, "listSessionSnapshot").mockResolvedValue({

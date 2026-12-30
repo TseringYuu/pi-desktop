@@ -470,6 +470,8 @@ export const backend = {
   listKnownWorkspaces: () => invoke<string[]>("list_known_workspaces"),
   startupSessionHeader: (sessionPath: string) =>
     invoke<SessionSummary | null>("startup_session_header", { sessionPath }),
+  refreshSessionSummary: (sessionPath: string) =>
+    invoke<SessionSummary | null>("refresh_session_summary", { sessionPath }),
   listSessionSnapshot: () =>
     invoke<{ sessions: SessionSummary[]; workspaces: string[] }>("list_session_snapshot"),
   deleteSession: (sessionPath: string) =>

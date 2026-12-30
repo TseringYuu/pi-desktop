@@ -1,0 +1,3 @@
+{"type":"session","id":"b","cwd":"/b","timestamp":"2025-02-01T00:00:00Z"}
+{"type":"message","timestamp":"2026-02-01T00:00:00Z","message":{"role":"user","content":"Test prompt B"}}
+{"type":"session_info","name":"B","timestamp":"2026-05-01T00:00:00Z"}

@@ -599,28 +599,72 @@ pub fn build_pi_tokio_command(binary_path: &Path) -> tokio::process::Command {
     cmd
 }
 
+// Cache the version string only. Always resolve the executable afresh in Rust;
+// a cached result can never select a binary or grant workspace trust.
+#[derive(PartialEq, Eq, Clone)]
+struct VersionKey(Vec<(PathBuf, u64, std::time::SystemTime)>);
+
+fn version_key(binary: &Path) -> Option<VersionKey> {
+    let mut paths = vec![binary.to_path_buf()];
+    if let Some(package) = resolve_pi_package_dir(binary) {
+        paths.push(package.join("package.json"));
+    }
+    paths.extend(resolve_pi_js_entrypoint(binary));
+    paths.extend(locate_node_binary(binary));
+    let mut stamps = Vec::new();
+    for path in paths {
+        let path = path.canonicalize().ok()?;
+        let meta = path.metadata().ok()?;
+        stamps.push((path, meta.len(), meta.modified().ok()?));
+    }
+    Some(VersionKey(stamps))
+}
+
+type VersionCache = Mutex<Option<(VersionKey, std::time::Instant, String)>>;
+static VERSION_CACHE: VersionCache = Mutex::new(None);
+
+fn cached_version(
+    cache: &VersionCache,
+    key: Option<VersionKey>,
+    probe: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let Some(key) = key else {
+        return probe();
+    };
+    let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((prev, at, version)) = slot.as_ref() {
+        if *prev == key && at.elapsed() < Duration::from_secs(60) {
+            return Some(version.clone());
+        }
+    }
+    let version = probe();
+    *slot = version.clone().map(|v| (key, std::time::Instant::now(), v));
+    version
+}
+
 pub fn detect_pi_installation() -> Result<PiInstallation, String> {
     let binary = locate_pi_binary()?;
-    let enriched_path = build_path_for_binary(&binary);
-    let mut cmd = build_pi_std_command(&binary);
-    let version = cmd
-        .arg("--version")
-        .env("PATH", &enriched_path)
-        .output()
-        .ok()
-        .and_then(|out| {
-            if out.status.success() {
-                let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let first = raw.lines().next().unwrap_or("").trim().to_string();
-                if first.is_empty() {
-                    None
+    let version = cached_version(&VERSION_CACHE, version_key(&binary), || {
+        let enriched_path = build_path_for_binary(&binary);
+        let mut cmd = build_pi_std_command(&binary);
+        cmd.arg("--version")
+            .env("PATH", &enriched_path)
+            .output()
+            .ok()
+            .and_then(|out| {
+                if out.status.success() {
+                    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let first = raw.lines().next().unwrap_or("").trim().to_string();
+                    if first.is_empty() {
+                        None
+                    } else {
+                        Some(first)
+                    }
                 } else {
-                    Some(first)
+                    None
                 }
-            } else {
-                None
-            }
-        });
+            })
+    });
 
     let is_exact_compat = version.as_deref() == Some(PI_COMPAT_VERSION);
     let package_dir = resolve_pi_package_dir(&binary).map(|p| p.to_string_lossy().to_string());
@@ -1782,6 +1826,32 @@ sh "$tmp_script"
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reuses_only_successful_probes_of_unchanged_installations() {
+        let cache = Mutex::new(None);
+        let key = |n| {
+            Some(VersionKey(vec![(
+                PathBuf::from("pi"),
+                n,
+                std::time::UNIX_EPOCH,
+            )]))
+        };
+        assert_eq!(cached_version(&cache, key(1), || None), None);
+        assert_eq!(
+            cached_version(&cache, key(1), || Some("a".into())).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            cached_version(&cache, key(1), || panic!("duplicate probe")).as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            cached_version(&cache, key(2), || Some("b".into())).as_deref(),
+            Some("b")
+        );
+        assert_eq!(cached_version(&cache, None, || None), None);
+    }
+
     use super::*;
 
     #[test]

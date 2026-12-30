@@ -1,57 +1,39 @@
 // @vitest-environment happy-dom
 import { StrictMode } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const state = vi.hoisted(() => ({ initialized: false, reducedMotion: false, startupStage: "", skipStartupScan: null as (() => void) | null }));
-vi.mock("../../store/usePiStore", () => ({
-  usePiStore: (selector: (value: { initialized: boolean }) => unknown) => selector(state),
-}));
-vi.mock("../../i18n", () => ({ useI18n: () => ({ t: () => "Connecting to Pi..." }) }));
-vi.mock("../Logo", () => ({
-  AnimatedPiLogo: () => null,
-  LOGO_INTRO_MS: 1000,
-  prefersReducedMotion: () => state.reducedMotion,
-}));
 import { BootSplash } from "../BootSplash";
+import { usePiStore } from "../../store/usePiStore";
 
-describe("BootSplash", () => {
-  beforeEach(() => { vi.useFakeTimers(); state.initialized = false; state.reducedMotion = false; state.startupStage = ""; state.skipStartupScan = null; });
-  afterEach(() => { cleanup(); vi.useRealTimers(); });
-
-  it("removes the status node after the exit transition in StrictMode", () => {
+vi.mock("../../i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+const initial = usePiStore.getState();
+describe("inline startup", () => {
+  beforeEach(() => usePiStore.setState(initial, true));
+  afterEach(cleanup);
+  it("does not enforce any minimum intro or exit timer", () => {
     const view = render(<StrictMode><BootSplash /></StrictMode>);
     expect(screen.getByRole("status")).toBeTruthy();
-    act(() => vi.advanceTimersByTime(1120));
-    state.initialized = true;
-    view.rerender(<StrictMode><BootSplash /></StrictMode>);
-    act(() => vi.advanceTimersByTime(420));
-    expect(screen.queryByRole("status", { hidden: true })).toBeNull();
-  });
-
-  it("shows the scan escape only when offered and cleans up on unmount", () => {
-    state.startupStage = "session-scan";
-    state.skipStartupScan = vi.fn();
-    const view = render(<BootSplash />);
-    act(() => vi.advanceTimersByTime(1120));
-    screen.getByRole("button").click();
-    expect(state.skipStartupScan).toHaveBeenCalledTimes(1);
-    state.initialized = true;
-    state.skipStartupScan = null;
-    view.rerender(<BootSplash />);
-    expect(screen.queryByRole("button")).toBeNull();
     view.unmount();
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("waits for initialization even with reduced motion", () => {
-    state.reducedMotion = true;
-    const view = render(<BootSplash />);
-    act(() => vi.advanceTimersByTime(10000));
-    expect(screen.getByRole("status")).toBeTruthy();
-    state.initialized = true;
-    view.rerender(<BootSplash />);
-    act(() => vi.advanceTimersByTime(420));
+    usePiStore.setState({ initialized: true });
+    render(<BootSplash />);
     expect(screen.queryByRole("status", { hidden: true })).toBeNull();
+  });
+  it("offers the new-session escape immediately", () => {
+    const skip = vi.fn();
+    usePiStore.setState({ startupStage: "session-scan", skipStartupScan: skip });
+    render(<BootSplash />);
+    fireEvent.click(screen.getByRole("button"));
+    expect(skip).toHaveBeenCalledTimes(1);
+  });
+  it("keeps scratch separate until the user explicitly appends it", () => {
+    const setComposerText = vi.fn();
+    const view = render(<BootSplash />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "scratch" } });
+    usePiStore.setState({ initialized: true, activeRuntimeId: 3, composerText: "old", setComposerText });
+    view.rerender(<BootSplash />);
+    expect(setComposerText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button"));
+    expect(setComposerText).toHaveBeenCalledWith("old\nscratch", { coalesce: false });
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });

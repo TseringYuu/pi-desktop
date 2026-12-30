@@ -314,6 +314,7 @@ describe("usePiStore per-session & new-session drafts", () => {
       cwd: "/ws/alpha",
       knownWorkspaces: ["/ws/alpha", "/ws/beta"],
       sessions: [SESSION_A, SESSION_B],
+      initialized: true, // fixture starts with an already connected foreground runtime
       activeRuntimeId: 10,
       processInfo: {
         runtimeId: 10,

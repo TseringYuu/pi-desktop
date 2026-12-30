@@ -133,6 +133,10 @@ fn extract_message_activity_ms(entry: &Value, msg: &Value) -> Option<i64> {
 }
 
 pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
+    parse_for_index(path, &mut true)
+}
+
+pub(crate) fn parse_for_index(path: &Path, complete: &mut bool) -> Option<SessionSummary> {
     let file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     let modified_ms = meta
@@ -159,13 +163,17 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
     for line_res in reader.lines() {
         let line = match line_res {
             Ok(l) => l,
-            Err(_) => continue,
+            Err(_) => {
+                *complete = false;
+                continue;
+            }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            *complete = false;
             continue;
         };
 
@@ -302,6 +310,11 @@ pub fn parse_session_file(path: &Path) -> Option<SessionSummary> {
 // Only a provisional identity for restoring an explicit target; never use header
 // timestamps for recency. The background snapshot supplies the full summary.
 pub fn startup_session_header(root: &Path, requested: &str) -> Option<SessionSummary> {
+    let actual = resolve_session_path(root, requested)?;
+    read_startup_header(fs::File::open(actual).ok()?, requested)
+}
+
+pub(crate) fn resolve_session_path(root: &Path, requested: &str) -> Option<PathBuf> {
     let path = Path::new(requested);
     let relative = path.strip_prefix(root).ok()?;
     if path.extension()?.to_str()? != "jsonl" || !(1..=2).contains(&relative.components().count()) {
@@ -331,7 +344,7 @@ pub fn startup_session_header(root: &Path, requested: &str) -> Option<SessionSum
     {
         return None;
     }
-    read_startup_header(fs::File::open(&actual).ok()?, requested)
+    Some(actual)
 }
 
 fn read_startup_header(input: impl std::io::Read, path: &str) -> Option<SessionSummary> {
@@ -373,7 +386,14 @@ fn read_startup_header(input: impl std::io::Read, path: &str) -> Option<SessionS
 }
 
 pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
-    let root = get_sessions_root();
+    scan(get_sessions_root(), cwd_filter, parse_session_file)
+}
+
+pub(crate) fn scan(
+    root: PathBuf,
+    cwd_filter: Option<&str>,
+    mut read: impl FnMut(&Path) -> Option<SessionSummary>,
+) -> Vec<SessionSummary> {
     if !root.is_dir() {
         return Vec::new();
     }
@@ -409,7 +429,7 @@ pub fn list_sessions(cwd_filter: Option<&str>) -> Vec<SessionSummary> {
                     if !seen_paths.insert(key) {
                         continue;
                     }
-                    if let Some(summary) = parse_session_file(&p) {
+                    if let Some(summary) = read(&p) {
                         if let Some(filter) = cwd_filter {
                             if normalize_cwd_for_compare(&summary.cwd)
                                 != normalize_cwd_for_compare(filter)
@@ -446,8 +466,7 @@ fn workspaces_from_sessions(sessions: &[SessionSummary]) -> Vec<String> {
     workspaces
 }
 
-pub fn list_session_snapshot() -> SessionSnapshot {
-    let sessions = list_sessions(None);
+pub fn snapshot(sessions: Vec<SessionSummary>) -> SessionSnapshot {
     let workspaces = workspaces_from_sessions(&sessions);
     SessionSnapshot {
         sessions,

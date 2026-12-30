@@ -86,6 +86,8 @@ const TrustModal = lazy(() =>
 
 export const App: React.FC = () => {
   const { t } = useI18n();
+  const initialized = usePiStore((s) => s.initialized);
+  const failedWithoutRuntime = usePiStore((s) => s.startupFailed && s.activeRuntimeId === null);
   const bootstrap = usePiStore((s) => s.bootstrap);
   const sidebarOpen = usePiStore((s) => s.sidebarOpen);
   const windowFullscreen = usePiStore((s) => s.windowFullscreen);
@@ -245,6 +247,7 @@ export const App: React.FC = () => {
   // Global Pi CLI + Desktop Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!usePiStore.getState().initialized) return;
       if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
       const store = usePiStore.getState();
       const mod = e.metaKey || e.ctrlKey;
@@ -584,7 +587,7 @@ export const App: React.FC = () => {
       className="pi-region-app h-full w-full flex overflow-hidden"
     >
       {/* Left Minimal Sidebar */}
-      <Sidebar />
+      {initialized && <Sidebar />}
 
       {/* Center Workbench Panel SDK Slot (3D Studio, Design Canvas, Live Preview, etc.) */}
       <Slot
@@ -596,6 +599,7 @@ export const App: React.FC = () => {
       <main data-pi-region="main" className="flex-1 min-w-0 h-full flex flex-col">
         {/* Ultra-minimal top titlebar / window drag strip — clears macOS traffic lights when windowed, aligns cleanly with Sidebar search row in fullscreen & Windows/Linux */}
         <header
+          inert={!initialized}
           data-pi-region="header"
           data-tauri-drag-region
           className="shrink-0 select-none"
@@ -758,7 +762,8 @@ export const App: React.FC = () => {
         <ChatView />
 
         {/* Composer */}
-        <Composer />
+        <BootSplash />
+        {initialized && !failedWithoutRuntime && <Composer />}
 
         {/* Dockable Bottom Panel SDK Slot */}
         <Slot
@@ -867,8 +872,7 @@ export const App: React.FC = () => {
       {/* Auto-install Pi CLI onboarding overlay when Pi is missing */}
       <PiInstallOverlay />
 
-      {/* Animated wordmark boot splash (dissolves once Pi runtime is ready) */}
-      <BootSplash />
+
     </div>
   );
 };

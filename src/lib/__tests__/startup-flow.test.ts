@@ -30,11 +30,16 @@ async function setup() {
     bridgeLoaded: true, piVersion: null, compatVersion: "",
   }));
   vi.spyOn(backend, "rpcStop").mockResolvedValue(undefined);
-  vi.spyOn(backend, "getTrustStatus").mockResolvedValue({
-    cwd: saved.cwd, decision: true, defaultPolicy: "ask", hasProjectConfig: false,
-  });
+  vi.spyOn(backend, "getTrustStatus").mockImplementation(async (cwd) => ({
+    cwd, decision: true, defaultPolicy: "ask", hasProjectConfig: false,
+  }));
   store.setState({
-    refreshSettings: vi.fn(), refreshKeybindings: vi.fn(), syncSessionFromRpc: vi.fn(),
+    refreshSettings: vi.fn(), refreshKeybindings: vi.fn(),
+    sendRpc: vi.fn(async ({ type }: { type: string }) => {
+      const path = vi.mocked(backend.rpcStart).mock.calls.at(-1)?.[0].sessionPath;
+      if (type === "get_state") return { sessionId: saved.id, sessionFile: path };
+      return { entries: [], commands: [], models: [] };
+    }) as ReturnType<typeof store.getState>["sendRpc"],
     refreshProviders: vi.fn(), checkPiUpdate: vi.fn(), checkDesktopUpdate: vi.fn(),
     refreshAvailableModels: vi.fn(),
   });
@@ -65,13 +70,50 @@ describe("bootstrap with mocked Tauri commands", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(store.getState()).toMatchObject({ initialized: true, connecting: false, sessions: [saved], connectionError: null });
     expect(backend.rpcStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: saved.path }));
-    expect(store.getState().syncSessionFromRpc).toHaveBeenCalledTimes(1);
+    expect(store.getState().sendRpc).toHaveBeenCalledWith({ type: "get_state" }, 45000, 7);
     finish(snapshot);
     await first;
     await vi.advanceTimersByTimeAsync(1);
     expect(store.getState().sessions).toEqual(snapshot.sessions);
     expect(store.getState().cwd).toBe(saved.cwd);
     expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes the runtime usable while history and catalog are pending", async () => {
+    const { store } = await setup();
+    let resolve!: (x: unknown) => void;
+    const pending = new Promise((r) => { resolve = r; });
+    const rpc = vi.mocked(store.getState().sendRpc);
+    rpc.mockImplementation(async (cmd) => cmd.type === "get_state"
+      ? { sessionId: saved.id, sessionFile: saved.path } : pending);
+    await store.getState().bootstrap();
+    expect(store.getState()).toMatchObject({ initialized: true, activeRuntimeId: 7, startupHistory: "loading" });
+    store.setState({ activeRuntimeId: 9 });
+    resolve({ entries: [], levels: ["high"], models: [{ id: "stale" }] });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().availableModels).toEqual([]);
+    expect(store.getState().startupHistory).toBeNull();
+  });
+
+  it("keeps a failed history request separate from handshake success", async () => {
+    const { store } = await setup();
+    vi.mocked(store.getState().sendRpc).mockImplementation(async (cmd) => {
+      if (cmd.type === "get_state") return { sessionId: saved.id, sessionFile: saved.path };
+      throw new Error("optional RPC failure");
+    });
+    await store.getState().bootstrap();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState()).toMatchObject({ initialized: true, activeRuntimeId: 7, startupHistory: "failed", startupFailed: false });
+  });
+
+  it("rejects a wrong session before enabling the composer", async () => {
+    const { store, backend } = await setup();
+    vi.mocked(store.getState().sendRpc).mockResolvedValueOnce({ sessionId: "wrong", sessionFile: saved.path });
+    await store.getState().bootstrap();
+    expect(backend.rpcStop).toHaveBeenCalledExactlyOnceWith(7);
+    expect(store.getState()).toMatchObject({ startupFailed: true, activeRuntimeId: null });
+    await store.getState().submitInput("must not be sent");
+    expect(store.getState().sendRpc).toHaveBeenCalledTimes(1);
   });
 
   it("uses one scan to recover a moved session by id, not the latest unrelated file", async () => {

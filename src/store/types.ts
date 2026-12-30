@@ -200,6 +200,7 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   initialized: boolean;
   startupStage: import("../lib/startup-diagnostics").StartupStage | null;
   startupFailed: boolean;
+  startupHistory: "loading" | "failed" | null;
   skipStartupScan: (() => void) | null;
   retryStartup: () => Promise<void>;
   connecting: boolean;
@@ -281,7 +282,7 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
     targetRuntimeId?: number | null,
     options?: { expectedNav?: number; skipStaticCatalog?: boolean }
   ) => Promise<void>;
-  refreshSessions: () => Promise<void>;
+  refreshSessions: (sessionPath?: string) => Promise<void>;
   refreshProviders: (fetchQuota?: boolean) => Promise<void>;
   refreshSettings: () => Promise<void>;
   refreshKeybindings: (options?: { forceWarn?: boolean }) => Promise<void>;
