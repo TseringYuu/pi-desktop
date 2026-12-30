@@ -23,6 +23,7 @@ import {
   type SessionTreeNode,
   type ThinkingLevel,
 } from "../protocol/pi-rpc";
+import { HistoryChannel, type HistoryPage, type HistoryWindow } from "../lib/history-channel";
 import { buildDisplayMessagesFromEntries } from "../lib/transcript-turns";
 import {
   applyRpcEventToSlice,
@@ -706,6 +707,13 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     }
   };
 
+  const historyChannel = new HistoryChannel((line, runtime) => backend.rpcSend(line, runtime));
+  const windowFor = (runtime: number, page: HistoryPage, previous?: HistoryWindow): HistoryWindow => ({
+    runtime, session: page.session, leaf: page.leaf, next: page.next,
+    omitted: page.omitted || Boolean(previous?.omitted), split: page.split,
+    failed: false, busy: false,
+  });
+
   const handleRpcLine = (runtimeId: number, rawLine: string) => {
     let record: Record<string, unknown>;
     try {
@@ -731,6 +739,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     // 2. Extension UI subprotocol
     if (record.type === "extension_ui_request") {
+      if (historyChannel.receive(runtimeId, record)) return;
       const req = record as unknown as RpcExtensionUIRequest;
       switch (req.method) {
         case "notify":
@@ -978,6 +987,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     await register(backend.onRpcExit((ev) => {
       flushPendingStreamUpdates();
       const { runtimeId, code } = ev;
+      historyChannel.close(runtimeId);
+      if (get().historyWindow?.runtime === runtimeId) set({ historyWindow: null });
       cancelRetireTimer(runtimeId);
       rejectPendingForRuntime(
         runtimeId,
@@ -1069,6 +1080,14 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       ({ commands }) => { if (get().dynamicCommands === base.dynamicCommands) set({ dynamicCommands: commands.filter((c) => !c.name.startsWith("pi-desktop:")) }); });
     set({ startupHistory: "loading" });
     const history = async () => {
+      if (historyChannel.supported(rid) && base.sessionState?.sessionId) {
+        const page = await historyChannel.read(rid, base.sessionState.sessionId);
+        if (current() && get().messages === base.messages) set({
+          messages: buildDisplayMessagesFromEntries(page.entries, page.start),
+          historyWindow: windowFor(rid, page),
+        });
+        return;
+      }
       const entries = await rpc<{ entries: SessionEntry[]; leafId: string | null }>(
         { type: "get_entries" }, 45000, rid
       ).catch(() => null);
@@ -1140,6 +1159,39 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     startupStage: null,
     startupFailed: false,
     startupHistory: null,
+    historyWindow: null,
+    loadEarlier: async (full = false) => {
+      const state = get();
+      const cursor = state.historyWindow;
+      if (!cursor || cursor.busy || state.loadingSession || state.connecting ||
+          cursor.runtime !== state.activeRuntimeId || state.sessionState?.sessionId !== cursor.session ||
+          (!full && !cursor.next)) return;
+      const nav = navSeq;
+      const active = { ...cursor, busy: true };
+      set({ historyWindow: active });
+      const current = () => nav === navSeq && get().historyWindow === active &&
+        get().activeRuntimeId === cursor.runtime && get().sessionState?.sessionId === cursor.session &&
+        get().messages === state.messages;
+      try {
+        if (full) {
+          const result = await state.sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
+            { type: "get_entries" }, 45000, cursor.runtime
+          );
+          if (result.leafId !== cursor.leaf) throw new Error("Branch changed");
+          if (current()) set({ messages: buildDisplayMessagesFromEntries(result.entries, result.leafId), historyWindow: null });
+        } else {
+          const page = await historyChannel.read(cursor.runtime, cursor.session, cursor);
+          if (current()) set({
+            messages: [...buildDisplayMessagesFromEntries(page.entries, page.start), ...state.messages],
+            historyWindow: windowFor(cursor.runtime, page, cursor),
+          });
+        }
+      } catch {
+        // Preserve the last good window. A changed branch requires a fresh sync.
+      } finally {
+        if (get().historyWindow === active) set({ historyWindow: { ...cursor, busy: false, failed: true } });
+      }
+    },
     skipStartupScan: null,
     retryStartup: async () => {
       if (!get().startupFailed || get().connecting || get().activeRuntimeId !== null) return;
@@ -1253,30 +1305,28 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
         Boolean(options?.skipStaticCatalog) &&
         isForegroundTarget &&
         stateSnap.availableModels.length > 0;
-      const targetBridgeLoaded = isForegroundTarget
-        ? Boolean(stateSnap.processInfo?.bridgeLoaded)
-        : Boolean(stateSnap.backgroundSessions[rid]?.processInfo?.bridgeLoaded);
-
       const { sendRpc } = get();
       try {
+        const stateRequest = sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid);
+        const historyRequest = stateRequest.then(async (state) => {
+          if (historyChannel.supported(rid)) {
+            const page = await historyChannel.read(rid, state.sessionId);
+            return { entries: page.entries, leafId: page.start, page };
+          }
+          return sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
+            { type: "get_entries" }, 45000, rid
+          ).catch(() => null);
+        });
         const [
           stateData,
           entriesData,
-          fallbackMsgsData,
           levelsData,
           statsData,
           modelsData,
           cmdsData,
         ] = await Promise.all([
-          sendRpc<RpcSessionState>({ type: "get_state" }, 45000, rid),
-          sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
-            { type: "get_entries" },
-            45000,
-            rid
-          ).catch(() => null),
-          targetBridgeLoaded
-            ? Promise.resolve(null)
-            : sendRpc<{ messages: AgentMessage[] }>({ type: "get_messages" }, 45000, rid),
+          stateRequest,
+          historyRequest,
           sendRpc<{ levels: ThinkingLevel[] }>(
             { type: "get_available_thinking_levels" },
             45000,
@@ -1293,7 +1343,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
         if (expectedNav !== undefined && expectedNav !== navSeq) return;
 
-        let msgsData = fallbackMsgsData;
+        let msgsData: { messages: AgentMessage[] } | null = null;
         if (!entriesData && !msgsData) {
           msgsData = await sendRpc<{ messages: AgentMessage[] }>(
             { type: "get_messages" },
@@ -1337,6 +1387,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
                 ? { ...s.processInfo, sessionPath: stateData.sessionFile ?? null }
                 : s.processInfo,
               messages: nextMessages,
+              historyWindow: nextMessages === filteredMessages && entriesData && "page" in entriesData
+                ? windowFor(rid, entriesData.page as HistoryPage) : null,
               availableThinkingLevels: resolvedLevels,
               sessionStats: statsData,
               availableModels: modelsData

@@ -247,7 +247,7 @@ impl RpcManager {
         // Load tiny optional Pi Desktop bridge extension for in-place /tree & label commands
         let bridge_path = Self::resolve_resource_file(&app, "pi-desktop-bridge.mjs");
         let bridge_loaded = if let Some(ref bp) = bridge_path {
-            cmd.arg("-e").arg(bp);
+            cmd.env("PI_DESKTOP_HISTORY_V1", "1").arg("-e").arg(bp);
             true
         } else {
             false

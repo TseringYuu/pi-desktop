@@ -106,6 +106,40 @@ describe("bootstrap with mocked Tauri commands", () => {
     expect(store.getState()).toMatchObject({ initialized: true, activeRuntimeId: 7, startupHistory: "failed", startupFailed: false });
   });
 
+  it.each([false, true])("prepends once and rejects navigation drift (switch=%s)", async (switchAway) => {
+    const { store, backend } = await setup();
+    const deliver = (id: string, frame: unknown) => vi.mocked(backend.onRpcMessage).mock.calls[0][0]({
+      runtimeId: 7, line: JSON.stringify({ type:"extension_ui_request", method:"input", title:"pi-desktop:history/v1",
+        id, placeholder: JSON.stringify(frame) }),
+    });
+    const reply = (seq: number, start: string, next: string | null) => ({ seq, page: {
+      session: saved.id, leaf: "new", start, next, omitted:false, split:false,
+      entries:[{id:start,parentId:next,type:"message",message:{role:"user",content:start}}],
+    }});
+    const send = vi.spyOn(backend,"rpcSend").mockResolvedValue(undefined);
+    const start = backend.rpcStart;
+    const original = vi.mocked(start).getMockImplementation()!;
+    vi.mocked(start).mockImplementation(async (args) => {
+      deliver("offer",{ready:true});
+      return original(args);
+    });
+    await store.getState().bootstrap();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(store.getState().sendRpc).mock.calls.map(([cmd]) => cmd.type)).not.toContain("get_entries");
+    deliver("second",reply(1,"new","old"));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.getState().messages).toHaveLength(1);
+    const earlier = store.getState().loadEarlier();
+    await store.getState().loadEarlier();
+    expect(send).toHaveBeenCalledTimes(2);
+    if (switchAway) store.setState({activeRuntimeId: 8, messages: []});
+    deliver("third",reply(2,"old",null));
+    await earlier;
+    expect(store.getState().messages).toEqual(switchAway ? [] : [
+      {role:"user",content:"old"}, {role:"user",content:"new"},
+    ]);
+  });
+
   it("rejects a wrong session before enabling the composer", async () => {
     const { store, backend } = await setup();
     vi.mocked(store.getState().sendRpc).mockResolvedValueOnce({ sessionId: "wrong", sessionFile: saved.path });

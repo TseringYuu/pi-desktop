@@ -10,4 +10,12 @@ The default cache is `session-index/summaries-v1.sqlite` under Tauri's per-user 
 
 The walker enumerates the configured root and one level of children. It validates file metadata, not a content hash. Changes preserving every stamp may require a cache reset. A changed file is parsed in full, not incrementally by byte offset. An unreadable, malformed or concurrently changing record is not promoted to a stable cached result. Missing files are pruned on full reconciliation. Invalid rows are parsed again. Detected database corruption during initialization uses a separate rebuilt database, retaining the original. If unavailable, use uncached reads. Bump the versioned filenames when changing summary semantics.
 
-The first scan can still be expensive. Startup with an explicit target does not wait for it; recency fallback uses the complete activity ordering unless the user chooses a new session. Pi still reads the selected session and `get_entries` still returns full history. No reverse pagination or GUI latency guarantee is implied.
+The first scan can still be expensive. Startup with an explicit target does not wait for it; recency fallback uses the complete activity ordering unless the user chooses a new session. Pi still reads the selected session; no GUI latency guarantee is implied.
+
+## Bounded history
+
+The bundled bridge opts into `pi-desktop:history/v1` via `PI_DESKTOP_HISTORY_V1=1` in its RPC child. A pending `ctx.ui.input` supplies a single-use reply ID. Desktop answers it with an `extension_ui_response`, not a model prompt. The next input carries the result. No extra service or writes to JSONL are required.
+
+Startup and session sync read the current branch from its leaf. A page stops at 12 user turns, 512 entries or a 192 KiB escaped entry budget, whichever comes first. Metadata not used by the renderer is projected to structural links. A huge turn can cross pages. An individually oversized entry becomes an explicit omission with a high-memory full-read option. Loading earlier is manual at the top of chat. Search covers loaded messages; a later resync may reset the loaded range. A changed leaf invalidates the cursor. Without a negotiated bridge the original `get_entries`/`get_messages` path is retained.
+
+`node scripts/test-history-rpc.mjs <local Pi 1.12.0 package directory>` tests the installed RPC loop and in-memory SessionManager with a synthetic extension host. It does not validate the CLI extension loader, Tauri, WebView, disk loading or deployment.

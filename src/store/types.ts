@@ -201,6 +201,8 @@ export interface PiDesktopStore extends UpdateSlice, UiSlice {
   startupStage: import("../lib/startup-diagnostics").StartupStage | null;
   startupFailed: boolean;
   startupHistory: "loading" | "failed" | null;
+  historyWindow: import("../lib/history-channel").HistoryWindow | null;
+  loadEarlier: (full?: boolean) => Promise<void>;
   skipStartupScan: (() => void) | null;
   retryStartup: () => Promise<void>;
   connecting: boolean;

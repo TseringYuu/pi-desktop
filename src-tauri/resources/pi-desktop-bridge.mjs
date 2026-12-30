@@ -12,7 +12,118 @@
  * native top-level RPC commands for these in a future version, Pi Desktop
  * automatically prefers the native commands.
  */
+// The desktop opts in when it supplies this bridge. A single non-blocking RPC
+// input dialog acts as a pull slot. Its answer is NEVER a prompt or CLI command.
+const HISTORY = "pi-desktop:history/v1";
+const MAX_BYTES = 192 * 1024;
+const wireSize = (value) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
+// Avoid creating multiple giant escaped strings for images and tool output.
+function oversized(value) {
+  let remaining = MAX_BYTES;
+  function visit(item) {
+    if (typeof item === "string") remaining -= item.length;
+    if (--remaining < 0) return true;
+    if (item && typeof item === "object") {
+      for (const key in item) {
+        if (Object.hasOwn(item, key) && visit(item[key])) return true;
+      }
+    }
+    return false;
+  }
+  return visit(value);
+}
+
+export function historyPage(manager, request, cursor) {
+  const session = manager.getSessionId();
+  const leaf = manager.getLeafId();
+  if (request.session !== session || (request.older &&
+    (!cursor || cursor.session !== session || cursor.leaf !== leaf || cursor.next !== request.older))) {
+    throw new Error("stale history cursor");
+  }
+  const seen = request.older ? cursor.seen : new Set();
+  const start = request.older || leaf;
+  let next = start;
+  let boundary = 0;
+  let turns = 0;
+  let bytes = 0;
+  const rows = [];
+  const local = new Set();
+  const omitted = new Set();
+  while (next !== null && turns < 12 && rows.length < 512) {
+    const entry = manager.getEntry(next);
+    if (!entry || !next || entry.id !== next || local.has(next) || seen.has(next) ||
+        !(entry.parentId === null || typeof entry.parentId === "string")) throw new Error("broken branch");
+    local.add(next);
+    // The transcript renderer only needs identity for non-display entries.
+    const { id, parentId, type, timestamp } = entry;
+    let row = ["message", "custom_message", "branch_summary", "compaction"].includes(type)
+      ? entry : { id, parentId, type, timestamp };
+    let size = oversized(row) ? Infinity : wireSize(row) + 1;
+    if (size > MAX_BYTES) {
+      // Do not let a multi-MiB tool result defeat the frame limit. Keep a
+      // structural link; the desktop labels omissions and offers explicit full read.
+      row = { id, parentId, type: "desktop_omitted", timestamp };
+      omitted.add(id);
+      size = wireSize(row) + 1;
+    }
+    if (bytes + size > MAX_BYTES) break;
+    rows.push(row);
+    bytes += size;
+    next = parentId;
+    if (type === "message" && entry.message?.role === "user") {
+      boundary = rows.length;
+      turns++;
+    }
+  }
+  // Back up to the last complete user turn. A single turn larger than
+  // the page is split at an entry boundary, never silently discarded.
+  if (next !== null && boundary) {
+    rows.length = boundary;
+    next = rows.at(-1).parentId;
+  }
+  if ((start !== null && !rows.length) || seen.has(next) || rows.some((e) => e.id === next)) {
+    throw new Error("non-advancing history cursor");
+  }
+  const page = { session, leaf, start, next, entries: rows.reverse(),
+    omitted: rows.some((e) => omitted.has(e.id)), split: next !== null && !boundary };
+  if (wireSize(page) > 208 * 1024) throw new Error("oversized history envelope");
+  for (const row of rows) seen.add(row.id);
+  return { page, cursor: next ? { session, leaf, next, seen } : null };
+}
+
+function installHistory(pi) {
+  let controller;
+  pi.on("session_shutdown", () => { controller?.abort(); });
+  pi.on("session_start", (_event, ctx) => {
+    controller?.abort();
+    controller = new AbortController();
+    const { signal } = controller;
+    const manager = ctx.sessionManager;
+    if (!ctx.hasUI || typeof manager.getEntry !== "function") return;
+    async function serve() {
+      let cursor = null;
+      let reply = { ready: true };
+      while (!signal.aborted) {
+        const raw = await ctx.ui.input(HISTORY, JSON.stringify(reply), { signal });
+        if (!raw || signal.aborted) return;
+        const request = JSON.parse(raw);
+        if (!Number.isSafeInteger(request.seq)) return;
+        try {
+          const result = historyPage(manager, request, cursor);
+          cursor = result.cursor;
+          reply = { seq: request.seq, page: result.page };
+        } catch {
+          cursor = null;
+          reply = { seq: request.seq, failed: true };
+        }
+      }
+    }
+    void serve().catch(() => { /* Shutdown removes the pending input. */ });
+  });
+}
+
 export default function piDesktopBridge(pi) {
+  if (process.env.PI_DESKTOP_HISTORY_V1 === "1") installHistory(pi);
   let inflightModelRefresh = null;
 
   pi.registerCommand("pi-desktop:refresh-models", {

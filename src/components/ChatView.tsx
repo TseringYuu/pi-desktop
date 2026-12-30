@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -98,6 +99,9 @@ export const ChatView: React.FC = () => {
   const connectionError = usePiStore((s) => s.connectionError);
   const startupFailed = usePiStore((s) => s.startupFailed && s.activeRuntimeId === null);
   const retryStartup = usePiStore((s) => s.retryStartup);
+  const history = usePiStore((s) => s.historyWindow?.runtime === s.activeRuntimeId &&
+    s.historyWindow?.session === s.sessionState?.sessionId ? s.historyWindow : null);
+  const loadEarlier = usePiStore((s) => s.loadEarlier);
   const connecting = usePiStore((s) => s.connecting);
   const cwd = usePiStore((s) => s.cwd);
   const loadForkCandidates = usePiStore((s) => s.loadForkCandidates);
@@ -641,6 +645,29 @@ export const ChatView: React.FC = () => {
     ]
   );
 
+  // Preserve distance to the bottom when prepending. First render uses the
+  // virtual layout estimate; do not mistake an old user turn for a new echo.
+  const prependRef = useRef<{ key: string; messages: typeof messages; distance: number } | null>(null);
+  const prependHistory = (full: boolean) => {
+    const el = scrollRef.current;
+    if (!el || history?.busy) return;
+    cancelSmoothScrollToBottom();
+    setAutoFollowSynced(false);
+    prependRef.current = { key: sessionKey, messages, distance: el.scrollHeight - el.scrollTop };
+    void loadEarlier(full);
+  };
+  useLayoutEffect(() => {
+    const anchor = prependRef.current;
+    if (!anchor || history?.busy) return;
+    prependRef.current = null;
+    const el = scrollRef.current;
+    if (!el || anchor.key !== sessionKey || anchor.messages === messages || history?.failed) return;
+    prevMsgCountRef.current = messages.length;
+    el.scrollTop = Math.max(0, el.scrollHeight - anchor.distance);
+    prevScrollTopRef.current = el.scrollTop;
+    syncVisibleRangeNow(true);
+  }, [history, messages, sessionKey, syncVisibleRangeNow]);
+
   // Always re-enable auto-follow & scroll to bottom immediately when user sends a message or runs !bash
   useEffect(() => {
     if (scrollToBottomNonce === 0) return;
@@ -944,6 +971,22 @@ export const ChatView: React.FC = () => {
                 messageCount: transcriptItems.length,
               }}
             />
+
+            {history && !isLoadingSession && (history.next || history.omitted || history.failed) && (
+              <div className="mb-4 flex flex-wrap items-center justify-center gap-3 text-xs" role="status">
+                {history.failed && <span>{t("history.failed")}</span>}
+                {history.split && <span>{t("history.split")}</span>}
+                {history.next && !history.failed && <button type="button" className="underline"
+                  disabled={history.busy || connecting || isAgentBusy} onClick={() => prependHistory(false)}>
+                  {t(history.busy ? "history.loading" : "history.earlier")}
+                </button>}
+                {history.omitted && <span>{t("history.omitted")}</span>}
+                {history.omitted && <button type="button" className="underline"
+                  disabled={history.busy || connecting || isAgentBusy} onClick={() => prependHistory(true)}>
+                  {t("history.full")}
+                </button>}
+              </div>
+            )}
 
             {connectionError && (
               <div
