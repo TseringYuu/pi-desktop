@@ -13,6 +13,7 @@ import type {
 } from "../protocol/pi-rpc";
 import {
   buildTranscriptItems,
+  OMITTED_ENTRY_CUSTOM_TYPE,
   type AssistantTurnItem,
 } from "../lib/transcript-turns";
 import {
@@ -22,7 +23,7 @@ import {
   formatTokens,
 } from "../lib/relative-time";
 import { backend } from "../lib/tauri";
-import type { ActiveToolExecution } from "../store/usePiStore";
+import { usePiStore, type ActiveToolExecution } from "../store/usePiStore";
 import { useI18n } from "../i18n";
 import { Slot } from "../sdk";
 import { BoundedScrollBox } from "./ui/BoundedScrollBox";
@@ -419,10 +420,36 @@ export const MessageItem: React.FC<MessageItemProps> = React.memo(
       );
     }
 
-    // 5. Custom Extension Message
+    // 5. Custom Extension Message (or inline omitted oversized entry placeholder)
     if (message.role === "custom") {
       const custom = message as CustomMessage;
       if (!custom.display) return null;
+      if (custom.customType === OMITTED_ENTRY_CUSTOM_TYPE) {
+        return (
+          <div
+            className="my-2 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+            style={{
+              background: "var(--bg-surface)",
+              border: "1px dashed var(--border-medium)",
+              color: "var(--text-tertiary)",
+            }}
+          >
+            <span>{t("history.omittedInline")}</span>
+            <button
+              type="button"
+              onClick={() => void usePiStore.getState().loadEarlier(true)}
+              className="rounded-md px-2 py-0.5 text-[11.5px] font-medium cursor-pointer"
+              style={{
+                background: "var(--bg-surface-hover)",
+                color: "var(--text-secondary)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              {t("history.full")}
+            </button>
+          </div>
+        );
+      }
       const contentText =
         typeof custom.content === "string"
           ? custom.content

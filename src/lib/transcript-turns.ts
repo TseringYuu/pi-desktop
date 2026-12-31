@@ -9,7 +9,25 @@ import {
   type SessionEntry,
   type TextContent,
   type ToolCallContent,
+  type ToolResultMessage,
 } from "../protocol/pi-rpc";
+
+export const OMITTED_TOOL_OUTPUT_SENTINEL = "[pi-desktop:omitted-tool-output]";
+export const OMITTED_ENTRY_CUSTOM_TYPE = "pi-desktop:omitted-entry";
+
+const MESSAGE_ENTRY_IDS = new WeakMap<object, string>();
+
+export function setMessageEntryId<T extends AgentMessage>(msg: T, entryId: string): T {
+  if (entryId) {
+    MESSAGE_ENTRY_IDS.set(msg as unknown as object, entryId);
+  }
+  return msg;
+}
+
+export function getMessageEntryId(msg: AgentMessage | null | undefined): string | undefined {
+  if (!msg || typeof msg !== "object") return undefined;
+  return MESSAGE_ENTRY_IDS.get(msg as unknown as object);
+}
 
 export interface ParsedThinking {
   /**
@@ -239,16 +257,14 @@ export function buildDisplayMessagesFromEntries(
       if (!msg || typeof msg !== "object" || msg.role === "system") {
         continue;
       }
-      if (
+      const cloned: AgentMessage =
         (msg.role === "user" ||
           msg.role === "assistant" ||
           msg.role === "toolResult") &&
         (msg as { content?: unknown }).content == null
-      ) {
-        messages.push({ ...msg, content: [] } as AgentMessage);
-      } else {
-        messages.push(msg);
-      }
+          ? ({ ...msg, content: [] } as AgentMessage)
+          : ({ ...msg } as AgentMessage);
+      messages.push(setMessageEntryId(cloned, entry.id));
     } else if (entry.type === "compaction") {
       const compactMsg: CompactionSummaryMessage = {
         role: "compactionSummary",
@@ -259,7 +275,7 @@ export function buildDisplayMessagesFromEntries(
             : 0,
         timestamp: parseEntryTimestamp(entry.timestamp),
       };
-      messages.push(compactMsg);
+      messages.push(setMessageEntryId(compactMsg, entry.id));
     } else if (entry.type === "branch_summary" && typeof entry.summary === "string" && entry.summary) {
       const branchMsg: BranchSummaryMessage = {
         role: "branchSummary",
@@ -267,7 +283,7 @@ export function buildDisplayMessagesFromEntries(
         fromId: typeof entry.fromId === "string" ? entry.fromId : null,
         timestamp: parseEntryTimestamp(entry.timestamp),
       };
-      messages.push(branchMsg);
+      messages.push(setMessageEntryId(branchMsg, entry.id));
     } else if (entry.type === "custom_message") {
       const customMsg: CustomMessage = {
         role: "custom",
@@ -278,7 +294,35 @@ export function buildDisplayMessagesFromEntries(
         details: entry.details,
         timestamp: parseEntryTimestamp(entry.timestamp),
       };
-      messages.push(customMsg);
+      messages.push(setMessageEntryId(customMsg, entry.id));
+    } else if (entry.type === "desktop_omitted") {
+      const omittedRole =
+        typeof entry.omittedRole === "string" ? entry.omittedRole : null;
+      const toolCallId =
+        typeof entry.toolCallId === "string" && entry.toolCallId
+          ? entry.toolCallId
+          : null;
+      if (omittedRole === "toolResult" && toolCallId) {
+        const omittedToolResult: ToolResultMessage = {
+          role: "toolResult",
+          toolCallId,
+          toolName: typeof entry.toolName === "string" ? entry.toolName : "tool",
+          content: [{ type: "text", text: OMITTED_TOOL_OUTPUT_SENTINEL }],
+          isError: Boolean(entry.isError),
+          timestamp: parseEntryTimestamp(entry.timestamp),
+        };
+        messages.push(setMessageEntryId(omittedToolResult, entry.id));
+      } else {
+        const omittedPlaceholder: CustomMessage = {
+          role: "custom",
+          customType: OMITTED_ENTRY_CUSTOM_TYPE,
+          content: OMITTED_ENTRY_CUSTOM_TYPE,
+          display: true,
+          details: { omittedRole },
+          timestamp: parseEntryTimestamp(entry.timestamp),
+        };
+        messages.push(setMessageEntryId(omittedPlaceholder, entry.id));
+      }
     }
   }
 
@@ -394,10 +438,15 @@ function buildAssistantTurnItem(
 
   if (!hasVisibleBody && !isTurnInProgress) return null;
 
-  const firstTs = pendingAssistants[0]?.timestamp ?? pendingStartIdx;
+  const firstAssistant = pendingAssistants[0];
+  const firstEntryId = getMessageEntryId(firstAssistant);
+  const firstTs = firstAssistant?.timestamp ?? pendingStartIdx;
+  const defaultKey = firstEntryId
+    ? `turn-entry-${firstEntryId}`
+    : `turn-ts-${firstTs}`;
   return {
     kind: "assistantTurn",
-    key: overrideKey ?? `turn-${firstTs}-${pendingStartIdx}`,
+    key: overrideKey ?? defaultKey,
     messages: pendingAssistants,
     segments,
     thinkingBlocks,
@@ -427,8 +476,15 @@ export function buildTranscriptItems(
   isAgentBusy: boolean = false
 ): TranscriptItem[] {
   const items: TranscriptItem[] = [];
+  const usedKeys = new Map<string, number>();
   let pendingAssistants: AssistantMessage[] = [];
   let pendingStartIdx = 0;
+
+  const claimUniqueKey = (base: string): string => {
+    const seen = usedKeys.get(base) ?? 0;
+    usedKeys.set(base, seen + 1);
+    return seen === 0 ? base : `${base}#${seen + 1}`;
+  };
 
   const flushAssistants = (isTurnInProgress: boolean, hasLiveStreamMsg: boolean) => {
     const built = buildAssistantTurnItem(
@@ -437,7 +493,10 @@ export function buildTranscriptItems(
       isTurnInProgress,
       hasLiveStreamMsg
     );
-    if (built) items.push(built);
+    if (built) {
+      built.key = claimUniqueKey(built.key);
+      items.push(built);
+    }
     pendingAssistants = [];
   };
 
@@ -453,10 +512,14 @@ export function buildTranscriptItems(
     }
 
     flushAssistants(false, false);
-    const ts = "timestamp" in msg ? String(msg.timestamp) : String(i);
+    const entryId = getMessageEntryId(msg);
+    const ts = "timestamp" in msg && msg.timestamp ? String(msg.timestamp) : "0";
+    const baseKey = entryId
+      ? `${msg.role}-entry-${entryId}`
+      : `${msg.role}-ts-${ts}`;
     items.push({
       kind: "message",
-      key: `${msg.role}-${ts}-${i}`,
+      key: claimUniqueKey(baseKey),
       message: msg,
     });
   }
@@ -515,7 +578,8 @@ export function applyStreamingToTranscript(
     [streamingAssistant],
     settledMessageCount,
     true,
-    true
+    true,
+    "turn-streaming-live"
   );
   if (!liveTurn) return settledItems;
   return [...settledItems, liveTurn];

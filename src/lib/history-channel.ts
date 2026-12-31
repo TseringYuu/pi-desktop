@@ -23,7 +23,8 @@ interface Pending {
 }
 
 function validate(page: HistoryPage, session: string, older?: HistoryWindow) {
-  if (!page || page.session !== session || (older && page.leaf !== older.leaf) ||
+  if (!page || page.session !== session ||
+      (older && (typeof page.leaf !== "string" || !page.leaf)) ||
       page.start !== (older ? older.next : page.leaf) || !Array.isArray(page.entries) ||
       page.entries.length > 512 || typeof page.omitted !== "boolean" || typeof page.split !== "boolean") {
     throw new Error("History page identity mismatch");
@@ -102,7 +103,7 @@ export class HistoryChannel {
     if (!id || this.pending.has(runtime)) throw new Error("History channel unavailable");
     this.slots.delete(runtime);
     const seq = ++this.seq;
-    const value = JSON.stringify({ seq, session, older: older?.next });
+    const value = JSON.stringify({ seq, session, older: older?.next, leaf: older?.leaf });
     const page = await new Promise<HistoryPage>((resolve, reject) => {
       const finish = () => {
         clearTimeout(timer);

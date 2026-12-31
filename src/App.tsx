@@ -599,7 +599,6 @@ export const App: React.FC = () => {
       <main data-pi-region="main" className="flex-1 min-w-0 h-full flex flex-col">
         {/* Ultra-minimal top titlebar / window drag strip — clears macOS traffic lights when windowed, aligns cleanly with Sidebar search row in fullscreen & Windows/Linux */}
         <header
-          inert={!initialized}
           data-pi-region="header"
           data-tauri-drag-region
           className="shrink-0 select-none"
@@ -627,6 +626,7 @@ export const App: React.FC = () => {
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
+                disabled={!initialized}
                 onClick={() => setSidebarOpen(!sidebarOpen)}
                 className="inline-flex items-center justify-center w-6 h-6 rounded-md border-none bg-transparent cursor-pointer transition-colors shrink-0"
                 style={{ color: "var(--text-tertiary)" }}

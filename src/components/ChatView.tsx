@@ -943,6 +943,21 @@ export const ChatView: React.FC = () => {
               count: visibleMessages.filter((m) => m.role !== "toolResult").length,
             })}
           </span>
+          {history && (history.next || history.omitted) && (
+            <button
+              type="button"
+              disabled={history.busy || connecting}
+              onClick={() => prependHistory(!history.next)}
+              className="rounded-full px-2 py-0.5 text-[11px] cursor-pointer disabled:opacity-40"
+              style={{
+                background: "var(--bg-surface-hover)",
+                color: "var(--text-secondary)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              {t(history.busy ? "history.loading" : "history.searchPartial")}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setTranscriptSearchOpen(false)}
@@ -973,18 +988,52 @@ export const ChatView: React.FC = () => {
             />
 
             {history && !isLoadingSession && (history.next || history.omitted || history.failed) && (
-              <div className="mb-4 flex flex-wrap items-center justify-center gap-3 text-xs" role="status">
-                {history.failed && <span>{t("history.failed")}</span>}
+              <div
+                className="mb-5 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-center gap-2.5 text-[11.5px]"
+                style={{
+                  background: "var(--bg-surface)",
+                  border: "1px solid var(--border-subtle)",
+                  color: "var(--text-tertiary)",
+                }}
+                role="status"
+              >
+                {history.failed && (
+                  <span style={{ color: "var(--status-warn)" }}>
+                    {t("history.failed")}
+                  </span>
+                )}
                 {history.split && <span>{t("history.split")}</span>}
-                {history.next && !history.failed && <button type="button" className="underline"
-                  disabled={history.busy || connecting || isAgentBusy} onClick={() => prependHistory(false)}>
-                  {t(history.busy ? "history.loading" : "history.earlier")}
-                </button>}
+                {history.next && !history.failed && (
+                  <button
+                    type="button"
+                    className="rounded-md px-2.5 py-1 font-medium cursor-pointer disabled:opacity-40"
+                    style={{
+                      background: "var(--bg-surface-hover)",
+                      color: "var(--text-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                    disabled={history.busy || connecting}
+                    onClick={() => prependHistory(false)}
+                  >
+                    {t(history.busy ? "history.loading" : "history.earlier")}
+                  </button>
+                )}
                 {history.omitted && <span>{t("history.omitted")}</span>}
-                {history.omitted && <button type="button" className="underline"
-                  disabled={history.busy || connecting || isAgentBusy} onClick={() => prependHistory(true)}>
-                  {t("history.full")}
-                </button>}
+                {history.omitted && (
+                  <button
+                    type="button"
+                    className="rounded-md px-2.5 py-1 font-medium cursor-pointer disabled:opacity-40"
+                    style={{
+                      background: "var(--bg-surface-hover)",
+                      color: "var(--text-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                    disabled={history.busy || connecting}
+                    onClick={() => prependHistory(true)}
+                  >
+                    {t("history.full")}
+                  </button>
+                )}
               </div>
             )}
 

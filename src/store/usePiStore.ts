@@ -24,7 +24,10 @@ import {
   type ThinkingLevel,
 } from "../protocol/pi-rpc";
 import { HistoryChannel, type HistoryPage, type HistoryWindow } from "../lib/history-channel";
-import { buildDisplayMessagesFromEntries } from "../lib/transcript-turns";
+import {
+  buildDisplayMessagesFromEntries,
+  getMessageEntryId,
+} from "../lib/transcript-turns";
 import {
   applyRpcEventToSlice,
   isSessionRuntimeBusy,
@@ -651,6 +654,7 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       trustStatus: s.trustStatus,
       sessionState: s.sessionState,
       sessionStats: s.sessionStats,
+      historyWindow: s.historyWindow,
       messages: s.messages,
       streamingAssistant: s.streamingAssistant,
       activeTools: s.activeTools,
@@ -674,6 +678,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       processInfo: null,
       sessionState: null,
       sessionStats: null,
+      historyWindow: null,
+      startupHistory: null,
       messages: [],
       streamingAssistant: null,
       activeTools: {},
@@ -713,6 +719,56 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
     omitted: page.omitted || Boolean(previous?.omitted), split: page.split,
     failed: false, busy: false,
   });
+
+  const normalizeSessionPathKey = (raw: string): string => {
+    const slashed = raw.trim().replace(/\\/g, "/");
+    return /^[A-Za-z]:\//.test(slashed)
+      ? `${slashed[0].toLowerCase()}${slashed.slice(1)}`
+      : slashed;
+  };
+
+  const mergePagedHistoryOnSync = (
+    runtime: number,
+    prevMessages: AgentMessage[],
+    prevWindow: HistoryWindow | null | undefined,
+    freshMessages: AgentMessage[],
+    freshPage: HistoryPage
+  ): { messages: AgentMessage[]; historyWindow: HistoryWindow } => {
+    const freshWindow = windowFor(runtime, freshPage);
+    if (
+      !prevWindow ||
+      prevWindow.session !== freshPage.session ||
+      prevMessages.length === 0 ||
+      freshPage.next === null
+    ) {
+      return { messages: freshMessages, historyWindow: freshWindow };
+    }
+    const freshIds = new Set(freshPage.entries.map((e) => e.id));
+    let overlapIdx = -1;
+    for (let i = 0; i < prevMessages.length; i++) {
+      const id = getMessageEntryId(prevMessages[i]);
+      if (id && freshIds.has(id)) {
+        overlapIdx = i;
+        break;
+      }
+    }
+    if (overlapIdx > 0) {
+      return {
+        messages: [...prevMessages.slice(0, overlapIdx), ...freshMessages],
+        historyWindow: {
+          runtime,
+          session: freshPage.session,
+          leaf: freshPage.leaf,
+          next: prevWindow.next,
+          omitted: prevWindow.omitted || freshPage.omitted,
+          split: prevWindow.split,
+          failed: false,
+          busy: false,
+        },
+      };
+    }
+    return { messages: freshMessages, historyWindow: freshWindow };
+  };
 
   const handleRpcLine = (runtimeId: number, rawLine: string) => {
     let record: Record<string, unknown>;
@@ -1170,21 +1226,29 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
       const active = { ...cursor, busy: true };
       set({ historyWindow: active });
       const current = () => nav === navSeq && get().historyWindow === active &&
-        get().activeRuntimeId === cursor.runtime && get().sessionState?.sessionId === cursor.session &&
-        get().messages === state.messages;
+        get().activeRuntimeId === cursor.runtime && get().sessionState?.sessionId === cursor.session;
       try {
         if (full) {
           const result = await state.sendRpc<{ entries: SessionEntry[]; leafId: string | null }>(
             { type: "get_entries" }, 45000, cursor.runtime
           );
-          if (result.leafId !== cursor.leaf) throw new Error("Branch changed");
+          if (!result.leafId) throw new Error("Branch changed");
           if (current()) set({ messages: buildDisplayMessagesFromEntries(result.entries, result.leafId), historyWindow: null });
         } else {
           const page = await historyChannel.read(cursor.runtime, cursor.session, cursor);
-          if (current()) set({
-            messages: [...buildDisplayMessagesFromEntries(page.entries, page.start), ...state.messages],
-            historyWindow: windowFor(cursor.runtime, page, cursor),
-          });
+          if (current()) {
+            const olderMessages = buildDisplayMessagesFromEntries(page.entries, page.start);
+            const liveMessages = get().messages;
+            const olderIds = new Set(page.entries.map((e) => e.id));
+            const dedupedTail = liveMessages.filter((m) => {
+              const id = getMessageEntryId(m);
+              return !id || !olderIds.has(id);
+            });
+            set({
+              messages: [...olderMessages, ...dedupedTail],
+              historyWindow: windowFor(cursor.runtime, page, cursor),
+            });
+          }
         }
       } catch {
         // Preserve the last good window. A changed branch requires a fresh sync.
@@ -1372,23 +1436,46 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
         set((s) => {
           if (expectedNav !== undefined && expectedNav !== navSeq) return {};
+          const freshPage =
+            entriesData && "page" in entriesData
+              ? (entriesData.page as HistoryPage)
+              : null;
           if (s.activeRuntimeId === rid) {
             const isLiveMidTurn =
               Boolean(s.sessionState?.isStreaming) ||
               s.streamingAssistant !== null ||
               Object.keys(s.activeTools).length > 0;
-            const nextMessages =
-              isLiveMidTurn && s.messages.length > filteredMessages.length
-                ? s.messages
-                : filteredMessages;
+            if (isLiveMidTurn && s.messages.length > filteredMessages.length) {
+              return {
+                sessionState: stateData,
+                processInfo: s.processInfo
+                  ? { ...s.processInfo, sessionPath: stateData.sessionFile ?? null }
+                  : s.processInfo,
+                availableThinkingLevels: resolvedLevels,
+                sessionStats: statsData,
+                availableModels: modelsData
+                  ? modelsData.models ?? []
+                  : s.availableModels,
+                dynamicCommands: visibleCommands ?? s.dynamicCommands,
+              };
+            }
+            const merged = freshPage
+              ? mergePagedHistoryOnSync(
+                  rid,
+                  s.messages,
+                  s.historyWindow,
+                  filteredMessages,
+                  freshPage
+                )
+              : { messages: filteredMessages, historyWindow: null };
             return {
               sessionState: stateData,
               processInfo: s.processInfo
                 ? { ...s.processInfo, sessionPath: stateData.sessionFile ?? null }
                 : s.processInfo,
-              messages: nextMessages,
-              historyWindow: nextMessages === filteredMessages && entriesData && "page" in entriesData
-                ? windowFor(rid, entriesData.page as HistoryPage) : null,
+              messages: merged.messages,
+              historyWindow: merged.historyWindow,
+              startupHistory: null,
               availableThinkingLevels: resolvedLevels,
               sessionStats: statsData,
               availableModels: modelsData
@@ -1399,6 +1486,18 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           }
           const bg = s.backgroundSessions[rid];
           if (bg) {
+            const busyBg = isSessionRuntimeBusy(bg);
+            const mergedBg = busyBg
+              ? { messages: bg.messages, historyWindow: bg.historyWindow }
+              : freshPage
+              ? mergePagedHistoryOnSync(
+                  rid,
+                  bg.messages,
+                  bg.historyWindow,
+                  filteredMessages,
+                  freshPage
+                )
+              : { messages: filteredMessages, historyWindow: null };
             return {
               backgroundSessions: {
                 ...s.backgroundSessions,
@@ -1409,7 +1508,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
                     ...bg.processInfo,
                     sessionPath: stateData.sessionFile ?? null,
                   },
-                  messages: isSessionRuntimeBusy(bg) ? bg.messages : filteredMessages,
+                  messages: mergedBg.messages,
+                  historyWindow: mergedBg.historyWindow,
                   availableThinkingLevels: resolvedLevels,
                   sessionStats: statsData,
                   availableModels: modelsData
@@ -1453,21 +1553,30 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
 
     refreshSessions: async (path) => {
       if (!isTauriRuntime()) return;
-      const prior = get().sessions.find((s) => s.path === path);
+      const targetKey = path ? normalizeSessionPathKey(path) : "";
+      const prior = targetKey
+        ? get().sessions.find((s) => normalizeSessionPathKey(s.path) === targetKey)
+        : undefined;
       if (!path || !prior || refreshing || scanning) return refreshSnapshot();
+      const canonicalPath = prior.path;
       const generation = scanGeneration;
       const ticket = ++revision;
-      pathRevisions.set(path, ticket);
+      pathRevisions.set(canonicalPath, ticket);
       try {
-        const row = await backend.refreshSessionSummary(path).catch(() => null);
-        if (generation !== scanGeneration || pathRevisions.get(path) !== ticket) return;
-        if (!row || row.path !== path || row.cwd !== prior.cwd || row.id !== prior.id) {
+        const row = await backend.refreshSessionSummary(canonicalPath).catch(() => null);
+        if (generation !== scanGeneration || pathRevisions.get(canonicalPath) !== ticket) return;
+        if (
+          !row ||
+          normalizeSessionPathKey(row.path) !== targetKey ||
+          row.cwd !== prior.cwd ||
+          row.id !== prior.id
+        ) {
           return refreshSnapshot();
         }
         set((state) => ({ sessions: state.sessions.map((s) => s === prior ? row : s)
           .sort((a,b) => b.updatedAt - a.updatedAt) }));
       } finally {
-        if (pathRevisions.get(path) === ticket) pathRevisions.delete(path);
+        if (pathRevisions.get(canonicalPath) === ticket) pathRevisions.delete(canonicalPath);
       }
     },
 
@@ -2182,6 +2291,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
           loadingSession: null,
           connecting: false,
           connectionError: null,
+          historyWindow: null,
+          startupHistory: null,
           messages: [],
           sessionStats: null,
           sessionState: s.sessionState
@@ -2319,6 +2430,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
               trustStatus: latestBg.trustStatus,
               sessionState: latestBg.sessionState,
               sessionStats: latestBg.sessionStats,
+              historyWindow: latestBg.historyWindow ?? null,
+              startupHistory: null,
               messages: latestBg.messages,
               streamingAssistant: latestBg.streamingAssistant,
               activeTools: latestBg.activeTools,
@@ -2397,6 +2510,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             connecting: false,
             connectionError: null,
             cwd: targetCwd,
+            historyWindow: null,
+            startupHistory: null,
             messages: [],
             sessionStats: null,
             streamingAssistant: null,
@@ -2567,6 +2682,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             activeRuntimeId: null,
             processInfo: null,
             sessionState: null,
+            historyWindow: null,
+            startupHistory: null,
             messages: [],
             streamingAssistant: null,
             activeTools: {},
@@ -2640,6 +2757,8 @@ export const usePiStore = create<PiDesktopStore>((set, get) => {
             activeRuntimeId: null,
             processInfo: null,
             sessionState: null,
+            historyWindow: null,
+            startupHistory: null,
             messages: [],
             streamingAssistant: null,
             activeTools: {},

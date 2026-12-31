@@ -8,10 +8,11 @@ import type {
 } from "../../protocol/pi-rpc";
 import {
   formatToolCallSummary,
+  OMITTED_TOOL_OUTPUT_SENTINEL,
   summarizeToolGroupNames,
 } from "../../lib/transcript-turns";
 import { extractToolCallTarget } from "../../lib/context-targets";
-import type { ActiveToolExecution } from "../../store/usePiStore";
+import { usePiStore, type ActiveToolExecution } from "../../store/usePiStore";
 import { useI18n } from "../../i18n";
 import { Collapsible } from "../ui/Collapsible";
 import { BoundedScrollBox } from "../ui/BoundedScrollBox";
@@ -195,20 +196,44 @@ export const ToolCallCard: React.FC<{
               >
                 {isError ? t("msg.toolError") : t("msg.toolOutput")}
               </div>
-              <BoundedScrollBox
-                maxHeight={320}
-                className="rounded-md overflow-hidden"
-                style={{ background: "var(--bg-code)" }}
-              >
-                <pre
-                  className="m-0 px-2.5 py-2 whitespace-pre-wrap break-words text-[11.5px]"
+              {outputText === OMITTED_TOOL_OUTPUT_SENTINEL ? (
+                <div
+                  className="rounded-md px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 font-sans text-[11.5px]"
                   style={{
-                    color: isError ? "var(--status-err)" : "var(--text-primary)",
+                    background: "var(--bg-code)",
+                    color: "var(--text-tertiary)",
                   }}
                 >
-                  {outputText}
-                </pre>
-              </BoundedScrollBox>
+                  <span>{t("history.omittedToolOutput")}</span>
+                  <button
+                    type="button"
+                    onClick={() => void usePiStore.getState().loadEarlier(true)}
+                    className="rounded px-2 py-0.5 text-[11px] font-medium cursor-pointer"
+                    style={{
+                      background: "var(--bg-surface)",
+                      color: "var(--text-secondary)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    {t("history.full")}
+                  </button>
+                </div>
+              ) : (
+                <BoundedScrollBox
+                  maxHeight={320}
+                  className="rounded-md overflow-hidden"
+                  style={{ background: "var(--bg-code)" }}
+                >
+                  <pre
+                    className="m-0 px-2.5 py-2 whitespace-pre-wrap break-words text-[11.5px]"
+                    style={{
+                      color: isError ? "var(--status-err)" : "var(--text-primary)",
+                    }}
+                  >
+                    {outputText}
+                  </pre>
+                </BoundedScrollBox>
+              )}
             </div>
           )}
 

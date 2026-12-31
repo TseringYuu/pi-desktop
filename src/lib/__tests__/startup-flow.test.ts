@@ -243,4 +243,108 @@ describe("bootstrap with mocked Tauri commands", () => {
     expect(backend.listSessionSnapshot).toHaveBeenCalledTimes(2);
     expect(seen).toEqual([snapshot.sessions]);
   });
+
+  it("retains loaded earlier pages across syncSessionFromRpc after a new turn settles", async () => {
+    const { store, backend } = await setup();
+    const deliver = (id: string, frame: unknown) =>
+      vi.mocked(backend.onRpcMessage).mock.calls[0][0]({
+        runtimeId: 7,
+        line: JSON.stringify({
+          type: "extension_ui_request",
+          method: "input",
+          title: "pi-desktop:history/v1",
+          id,
+          placeholder: JSON.stringify(frame),
+        }),
+      });
+    vi.spyOn(backend, "rpcSend").mockResolvedValue(undefined);
+    const origStart = vi.mocked(backend.rpcStart).getMockImplementation()!;
+    vi.mocked(backend.rpcStart).mockImplementation(async (args) => {
+      deliver("ready-1", { ready: true });
+      return origStart(args);
+    });
+
+    await store.getState().bootstrap();
+    deliver("slot-2", {
+      seq: 1,
+      page: {
+        session: saved.id,
+        leaf: "e3",
+        start: "e3",
+        next: "e2",
+        omitted: false,
+        split: false,
+        entries: [
+          {
+            id: "e3",
+            parentId: "e2",
+            type: "message",
+            message: { role: "user", content: "turn-2" },
+          },
+        ],
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1);
+
+    const loadOlder = store.getState().loadEarlier();
+    deliver("slot-3", {
+      seq: 2,
+      page: {
+        session: saved.id,
+        leaf: "e3",
+        start: "e2",
+        next: "e1",
+        omitted: false,
+        split: false,
+        entries: [
+          {
+            id: "e2",
+            parentId: "e1",
+            type: "message",
+            message: { role: "user", content: "turn-1" },
+          },
+        ],
+      },
+    });
+    await loadOlder;
+    expect(store.getState().messages).toHaveLength(2);
+    expect(store.getState().historyWindow?.next).toBe("e1");
+
+    // Simulate agent_settled calling syncSessionFromRpc after appending e4 onto e3
+    const syncPromise = store.getState().syncSessionFromRpc(7);
+    await vi.advanceTimersByTimeAsync(1);
+    deliver("slot-4", {
+      seq: 3,
+      page: {
+        session: saved.id,
+        leaf: "e4",
+        start: "e4",
+        next: "e2",
+        omitted: false,
+        split: false,
+        entries: [
+          {
+            id: "e3",
+            parentId: "e2",
+            type: "message",
+            message: { role: "user", content: "turn-2" },
+          },
+          {
+            id: "e4",
+            parentId: "e3",
+            type: "message",
+            message: { role: "assistant", content: [{ type: "text", text: "reply-2" }] },
+          },
+        ],
+      },
+    });
+    await syncPromise;
+
+    // Older loaded turn ("turn-1") and older pagination cursor ("e1") must be preserved!
+    expect(store.getState().messages).toHaveLength(3);
+    expect(store.getState().historyWindow).toMatchObject({
+      leaf: "e4",
+      next: "e1",
+    });
+  });
 });

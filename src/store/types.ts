@@ -120,6 +120,7 @@ export interface BackgroundSessionRuntime extends SessionRuntimeSlice {
   cwd: string;
   trustStatus: TrustStatus | null;
   sessionStats: SessionStats | null;
+  historyWindow: import("../lib/history-channel").HistoryWindow | null;
   availableModels: PiModel[];
   availableThinkingLevels: ThinkingLevel[];
   dynamicCommands: RpcSlashCommand[];

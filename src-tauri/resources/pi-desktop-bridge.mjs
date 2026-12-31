@@ -33,14 +33,44 @@ function oversized(value) {
   return visit(value);
 }
 
+function resolveOlderCursorSeen(manager, olderId, expectedLeaf, currentLeaf) {
+  if (!expectedLeaf || !currentLeaf) throw new Error("stale history cursor");
+  const visited = new Set();
+  let cur = currentLeaf;
+  let sawExpectedLeaf = false;
+  while (cur !== null) {
+    if (cur === expectedLeaf) sawExpectedLeaf = true;
+    if (cur === olderId) {
+      if (!sawExpectedLeaf) throw new Error("stale history cursor");
+      return visited;
+    }
+    if (visited.has(cur)) throw new Error("broken branch");
+    visited.add(cur);
+    const entry = manager.getEntry(cur);
+    if (!entry || entry.id !== cur || !(entry.parentId === null || typeof entry.parentId === "string")) {
+      throw new Error("broken branch");
+    }
+    cur = entry.parentId;
+  }
+  throw new Error("stale history cursor");
+}
+
 export function historyPage(manager, request, cursor) {
   const session = manager.getSessionId();
   const leaf = manager.getLeafId();
-  if (request.session !== session || (request.older &&
-    (!cursor || cursor.session !== session || cursor.leaf !== leaf || cursor.next !== request.older))) {
+  if (request.session !== session) {
     throw new Error("stale history cursor");
   }
-  const seen = request.older ? cursor.seen : new Set();
+  let seen;
+  if (request.older) {
+    if (!request.leaf && (!cursor || cursor.session !== session || cursor.next !== request.older)) {
+      throw new Error("stale history cursor");
+    }
+    const expectedLeaf = request.leaf ?? cursor?.leaf;
+    seen = resolveOlderCursorSeen(manager, request.older, expectedLeaf, leaf);
+  } else {
+    seen = new Set();
+  }
   const start = request.older || leaf;
   let next = start;
   let boundary = 0;
@@ -61,8 +91,25 @@ export function historyPage(manager, request, cursor) {
     let size = oversized(row) ? Infinity : wireSize(row) + 1;
     if (size > MAX_BYTES) {
       // Do not let a multi-MiB tool result defeat the frame limit. Keep a
-      // structural link; the desktop labels omissions and offers explicit full read.
-      row = { id, parentId, type: "desktop_omitted", timestamp };
+      // structural link plus lightweight role/tool metadata for inline placeholders.
+      const msgRole = type === "message" && typeof entry.message?.role === "string"
+        ? entry.message.role.slice(0, 32) : undefined;
+      const toolCallId = msgRole === "toolResult" && typeof entry.message?.toolCallId === "string"
+        ? entry.message.toolCallId.slice(0, 128) : undefined;
+      const toolName = msgRole === "toolResult" && typeof entry.message?.toolName === "string"
+        ? entry.message.toolName.slice(0, 64) : undefined;
+      const isError = msgRole === "toolResult" && typeof entry.message?.isError === "boolean"
+        ? entry.message.isError : undefined;
+      row = {
+        id,
+        parentId,
+        type: "desktop_omitted",
+        timestamp,
+        ...(msgRole ? { omittedRole: msgRole } : {}),
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(toolName ? { toolName } : {}),
+        ...(isError !== undefined ? { isError } : {}),
+      };
       omitted.add(id);
       size = wireSize(row) + 1;
     }

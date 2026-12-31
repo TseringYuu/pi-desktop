@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { HistoryChannel } from "../history-channel";
-import { buildDisplayMessagesFromEntries } from "../transcript-turns";
-import type { SessionEntry } from "../../protocol/pi-rpc";
+import {
+  buildDisplayMessagesFromEntries,
+  buildTranscriptItems,
+  OMITTED_ENTRY_CUSTOM_TYPE,
+  OMITTED_TOOL_OUTPUT_SENTINEL,
+} from "../transcript-turns";
+import type { SessionEntry, ToolResultMessage } from "../../protocol/pi-rpc";
 // @ts-expect-error The installed extension is a standalone ESM resource, not a TS module.
 import { historyPage } from "../../../src-tauri/resources/pi-desktop-bridge.mjs";
 
@@ -68,5 +73,114 @@ describe("bounded history", () => {
     const next = channel.read(5,"s");
     channel.close(5);
     await expect(next).rejects.toThrow(/closed/);
+  });
+
+  it("keeps TranscriptItem keys 100% stable when older pages are prepended and renders omitted placeholders", () => {
+    const { manager, entries } = chain(50);
+    for (let i = 0; i < entries.length; i++) {
+      if (i % 2 === 1) {
+        entries[i].message = {
+          role: "assistant",
+          content: [{ type: "text", text: String(i) }],
+        };
+      }
+    }
+    entries[49].message = {
+      role: "toolResult",
+      toolCallId: "call-big",
+      toolName: "read",
+      content: "x".repeat(220_000),
+      isError: false,
+    };
+    entries[47].message = {
+      role: "assistant",
+      content: [{ type: "text", text: "y".repeat(220_000) }],
+    };
+
+    const first = historyPage(manager, { session: "s" });
+    const recentMsgs = buildDisplayMessagesFromEntries(
+      first.page.entries,
+      first.page.start
+    );
+    const recentItemsBefore = buildTranscriptItems(recentMsgs, null, false);
+    const recentKeysBefore = recentItemsBefore.map((it) => it.key);
+
+    // Inline omitted placeholder for oversized assistant + sentinel toolResult for oversized tool output
+    expect(
+      recentMsgs.some((m) => {
+        if (m.role !== "toolResult") return false;
+        const tr = m as ToolResultMessage;
+        return (
+          tr.toolCallId === "call-big" &&
+          tr.content[0]?.type === "text" &&
+          tr.content[0].text === OMITTED_TOOL_OUTPUT_SENTINEL
+        );
+      })
+    ).toBe(true);
+    expect(
+      recentMsgs.some(
+        (m) =>
+          m.role === "custom" && m.customType === OMITTED_ENTRY_CUSTOM_TYPE
+      )
+    ).toBe(true);
+
+    const second = historyPage(
+      manager,
+      { session: "s", older: first.page.next, leaf: first.page.leaf },
+      first.cursor
+    );
+    const olderMsgs = buildDisplayMessagesFromEntries(
+      second.page.entries,
+      second.page.start
+    );
+    const combinedItems = buildTranscriptItems(
+      [...olderMsgs, ...recentMsgs],
+      null,
+      false
+    );
+    const tailKeysAfter = combinedItems
+      .slice(combinedItems.length - recentKeysBefore.length)
+      .map((it) => it.key);
+    expect(tailKeysAfter).toEqual(recentKeysBefore);
+  });
+
+  it("allows older page pagination after forward leaf appends even if top page was re-synced", () => {
+    const { manager, entries } = chain(60);
+    const p1 = historyPage(manager, { session: "s" });
+    const p2 = historyPage(
+      manager,
+      { session: "s", older: p1.page.next, leaf: p1.page.leaf },
+      p1.cursor
+    );
+    expect(p2.page.next).toBeTruthy();
+
+    // User sends a new turn (leaf advances forward from "59" -> "61"), then syncSessionFromRpc reads top page
+    entries.push(
+      {
+        type: "message",
+        id: "60",
+        parentId: "59",
+        timestamp: "",
+        message: { role: "user", content: "60" },
+      },
+      {
+        type: "message",
+        id: "61",
+        parentId: "60",
+        timestamp: "",
+        message: { role: "assistant", content: "61" },
+      }
+    );
+    const resyncTop = historyPage(manager, { session: "s" });
+    expect(resyncTop.page.leaf).toBe("61");
+
+    // Loading even older turns from p2.page.next must still succeed because "59" is an ancestor of "61"
+    const p3 = historyPage(
+      manager,
+      { session: "s", older: p2.page.next, leaf: p1.page.leaf },
+      resyncTop.cursor
+    );
+    expect(p3.page.start).toBe(p2.page.next);
+    expect(p3.page.leaf).toBe("61");
   });
 });

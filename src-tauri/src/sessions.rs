@@ -311,36 +311,107 @@ pub(crate) fn parse_for_index(path: &Path, complete: &mut bool) -> Option<Sessio
 // timestamps for recency. The background snapshot supplies the full summary.
 pub fn startup_session_header(root: &Path, requested: &str) -> Option<SessionSummary> {
     let actual = resolve_session_path(root, requested)?;
-    read_startup_header(fs::File::open(actual).ok()?, requested)
+    let canonical_str = actual.to_string_lossy().into_owned();
+    read_startup_header(fs::File::open(&actual).ok()?, &canonical_str)
+}
+
+fn strip_prefix_normalized(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        let mut p_comps = path.components();
+        let mut r_comps = root.components();
+        loop {
+            match r_comps.next() {
+                None => return Some(p_comps.as_path().to_path_buf()),
+                Some(rc) => {
+                    let pc = p_comps.next()?;
+                    let eq = pc
+                        .as_os_str()
+                        .to_str()
+                        .zip(rc.as_os_str().to_str())
+                        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+                    if !eq && pc != rc {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 pub(crate) fn resolve_session_path(root: &Path, requested: &str) -> Option<PathBuf> {
-    let path = Path::new(requested);
-    let relative = path.strip_prefix(root).ok()?;
-    if path.extension()?.to_str()? != "jsonl" || !(1..=2).contains(&relative.components().count()) {
+    let trimmed = requested.trim();
+    if trimmed.is_empty()
+        || trimmed.ends_with('/')
+        || trimmed.ends_with('\\')
+        || trimmed.ends_with('.')
+    {
         return None;
     }
+    #[cfg(windows)]
+    let normalized_req = {
+        let replaced = trimmed.replace('/', "\\");
+        crate::pi_locator::strip_windows_verbatim_prefix(PathBuf::from(replaced))
+    };
+    #[cfg(not(windows))]
+    let normalized_req = PathBuf::from(trimmed);
+
+    let clean_root = crate::pi_locator::strip_windows_verbatim_prefix(root.to_path_buf());
+    let relative = strip_prefix_normalized(&normalized_req, &clean_root)?;
+    if normalized_req.extension()?.to_str()? != "jsonl"
+        || !(1..=2).contains(&relative.components().count())
+    {
+        return None;
+    }
+
     // Resolve by exact directory entry, not by opening a path supplied by the webview.
-    let mut actual = root.to_path_buf();
+    let mut actual = clean_root.clone();
     for part in relative.components() {
         let std::path::Component::Normal(name) = part else {
             return None;
         };
-        let entry = fs::read_dir(&actual)
-            .ok()?
-            .flatten()
-            .find(|e| e.file_name() == name)?;
+        let name_str = name.to_str()?;
+        // Reject NTFS Alternate Data Streams (`file.jsonl:stream`) and trailing dots/spaces
+        if name_str.is_empty()
+            || name_str.contains(':')
+            || name_str.ends_with('.')
+            || name_str.ends_with(' ')
+        {
+            return None;
+        }
+        let entry = fs::read_dir(&actual).ok()?.flatten().find(|e| {
+            let entry_name = e.file_name();
+            if entry_name == name {
+                return true;
+            }
+            #[cfg(windows)]
+            {
+                entry_name
+                    .to_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(name_str))
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        })?;
         if entry.file_type().ok()?.is_symlink() {
             return None;
         }
         actual = entry.path();
     }
-    if actual.to_str()? != requested
-        || !actual.is_file()
+    if !actual.is_file()
         || !actual
             .canonicalize()
             .ok()?
-            .starts_with(root.canonicalize().ok()?)
+            .starts_with(clean_root.canonicalize().ok()?)
     {
         return None;
     }
@@ -590,6 +661,19 @@ mod tests {
             assert!(startup_session_header(root, &root.join(invalid).to_string_lossy()).is_none());
         }
         assert!(startup_session_header(root, "outside.jsonl").is_none());
+
+        let fixtures = root.join("tests").join("fixtures").join("history");
+        let a_path = fixtures.join("a.jsonl");
+        let b_path = fixtures.join("work").join("b.jsonl");
+        let header_a = startup_session_header(&fixtures, &a_path.to_string_lossy()).unwrap();
+        let header_b = startup_session_header(&fixtures, &b_path.to_string_lossy()).unwrap();
+        assert_eq!(header_a.id, "a");
+        assert_eq!(header_a.path, a_path.to_string_lossy());
+        assert_eq!(header_b.id, "b");
+        assert_eq!(header_b.path, b_path.to_string_lossy());
+        assert!(
+            startup_session_header(&fixtures, &format!("{}.", a_path.to_string_lossy())).is_none()
+        );
     }
 
     // Explicit opt-in: use the real configured directory read-only, never log its contents.
