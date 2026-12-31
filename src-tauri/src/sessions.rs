@@ -388,18 +388,16 @@ pub(crate) fn resolve_session_path(root: &Path, requested: &str) -> Option<PathB
         }
         let entry = fs::read_dir(&actual).ok()?.flatten().find(|e| {
             let entry_name = e.file_name();
-            if entry_name == name {
-                return true;
-            }
             #[cfg(windows)]
             {
-                entry_name
-                    .to_str()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(name_str))
+                entry_name == name
+                    || entry_name
+                        .to_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(name_str))
             }
             #[cfg(not(windows))]
             {
-                false
+                entry_name == name
             }
         })?;
         if entry.file_type().ok()?.is_symlink() {
