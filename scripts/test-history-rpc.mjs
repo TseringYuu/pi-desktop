@@ -1,4 +1,4 @@
-// Optional local integration: node scripts/test-history-rpc.mjs <Pi 1.12.0 package root>
+// Optional local integration: node scripts/test-history-rpc.mjs <Pi package root>
 // Real Pi JSONL loop and in-memory SessionManager; minimal synthetic runtime host.
 import { strict as assert } from 'node:assert';
 import { spawn } from 'node:child_process';
@@ -9,8 +9,11 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import bridge from '../src-tauri/resources/pi-desktop-bridge.mjs';
 
+const expectedVersion = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+).piCompatVersion;
 const root = resolve(process.argv[2]);
-assert.equal(JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')).version,'1.12.0');
+assert.equal(JSON.parse(readFileSync(resolve(root,'package.json'),'utf8')).version, expectedVersion);
 const count = 1000;
 if (process.argv[3] === '--child') {
   const load = (file) => import(pathToFileURL(resolve(root,'dist',file)).href);

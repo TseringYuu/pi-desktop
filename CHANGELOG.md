@@ -2,6 +2,13 @@
 
 All notable changes to `pi desktop` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Instant Saved-Session Header Restore & SQLite Summary Cache (`#14`)**: Restores the last active session immediately from its bounded JSONL header while indexing `~/.pi/agent/sessions/` asynchronously in a disposable per-user SQLite cache under the OS application cache directory (`PI_DESKTOP_NO_SESSION_INDEX=1` to opt out), avoiding repeated parsing of unchanged transcripts and updating only the active file on live turns.
+- **Bounded Active-Branch History Pagination (`pi-desktop:history/v1`, `#14`)**: Walks the active session branch backward from the leaf over bounded RPC bridge frames (`<= 12` user turns, `<= 512` entries, `<= 192 KiB` per page) with stable entry-ID virtualized row keys, inline placeholders for oversized omitted messages/tool outputs, partial-history search hints, and automatic retention of loaded older pages across new turns and background session switches.
+- **Automated Multi-Platform Releases (macOS, Windows & Linux)**: Enabled automated Windows (`x64` NSIS `.exe` & `.msi`) and Linux (`x64` `.deb`, `.rpm`, `.AppImage`) packaging alongside Apple Developer ID signed & notarized macOS (`arm64` & `x86_64`) builds on every `v*` release tag, plus Linux Rust Clippy/unit-test CI gates.
+
 ## [1.12.0] — 2026-12-26 (Pi CLI 1.12.0 Compatibility)
 
 ### Added
