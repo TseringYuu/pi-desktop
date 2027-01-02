@@ -8,7 +8,7 @@
   </picture>
 </p>
 
-**纯粹、轻量、原生的 Pi CLI 桌面客户端**
+**纯粹、轻量、原生的 Pi 桌面端（Pi CLI / Pi Coding Agent 桌面客户端）**
 
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -19,7 +19,7 @@
 
 </div>
 
-`pi desktop` 100% 映射并复用你本机 [Pi CLI](https://pi.dev) 的全部原生能力——配置、会话、模型、MCP、Skills、自定义提示词与快捷键完全互通，对终端 `pi` 零污染，为你带来原生桌面体验。
+`pi desktop` 是专为 [Pi CLI / Pi Coding Agent](https://pi.dev)（`@earendil-works/pi-coding-agent`）打造的开源原生 **Pi 桌面端**，100% 映射并复用你本机 `~/.pi/agent` 的全部原生能力——配置、会话、模型、MCP、Skills、自定义提示词与快捷键完全互通，对终端 `pi` 零污染。
 
 <p align="center">
   <img src="docs/assets/preview-zh.png" alt="pi desktop 纯深色全景实机界面" width="100%" />

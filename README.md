@@ -8,7 +8,7 @@
   </picture>
 </p>
 
-**Pure, lightweight, native desktop client for Pi CLI**
+**Pure, lightweight native desktop GUI client for Pi CLI & Pi Coding Agent (pi.dev)**
 
 [![CI](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/TseringYuu/pi-desktop/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -19,7 +19,7 @@
 
 </div>
 
-`pi desktop` maps and reuses 100% of your local [Pi CLI](https://pi.dev) capabilities — configuration, sessions, models, MCP, Skills, prompt templates, and keybindings stay seamlessly shared with zero pollution to terminal `pi`, delivering a native desktop experience.
+`pi desktop` is an open-source native desktop GUI for [Pi CLI / Pi Coding Agent](https://pi.dev) (`@earendil-works/pi-coding-agent`) that maps and reuses 100% of your local `~/.pi/agent` capabilities — configuration, sessions, models, MCP, Skills, prompt templates, and keybindings stay seamlessly shared with zero pollution to terminal `pi`.
 
 <p align="center">
   <img src="docs/assets/preview-en.png" alt="pi desktop dark full-window interface" width="100%" />
